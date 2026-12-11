@@ -139,6 +139,14 @@ if ($endpoint === 'attendance') {
     $limit         = min(500, max(1, (int)($_GET['limit'] ?? 100)));
     $offset        = ($page - 1) * $limit;
 
+    foreach (['date' => $date, 'from' => $from, 'to' => $to] as $k => $v) {
+        if ($v !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $v)) {
+            hrmis_json_out(['status' => 'error', 'error' => 'invalid_date', 'message' => "Parameter '{$k}' must be in YYYY-MM-DD format."], 400);
+        }
+    }
+
+    $attCols = db_table_columns($conn, 'attendance');
+
     $where  = ["s.deleted_at IS NULL"];
     $types  = "";
     $params = [];
@@ -176,13 +184,14 @@ if ($endpoint === 'attendance') {
         $params[] = $email;
     }
     if ($branch !== '') {
-        $where[]  = "(s.branch = ? OR a.branch_in = ? OR a.branch_out = ?)";
-        $types   .= "sss";
+        $branchConds = ["s.branch = ?"];
+        $types .= "s";
         $params[] = $branch;
-        $params[] = $branch;
-        $params[] = $branch;
+        if (in_array('branch_in', $attCols, true))  { $branchConds[] = "a.branch_in = ?";  $types .= "s"; $params[] = $branch; }
+        if (in_array('branch_out', $attCols, true)) { $branchConds[] = "a.branch_out = ?"; $types .= "s"; $params[] = $branch; }
+        $where[] = "(" . implode(" OR ", $branchConds) . ")";
     }
-    if ($workMode !== '') {
+    if ($workMode !== '' && in_array('work_mode', $attCols, true)) {
         $where[]  = "a.work_mode = ?";
         $types   .= "s";
         $params[] = $workMode;
@@ -216,7 +225,6 @@ if ($endpoint === 'attendance') {
         $cStmt->close();
     }
 
-    $attCols = db_table_columns($conn, 'attendance');
     $selWorkMode   = in_array('work_mode', $attCols, true) ? 'a.work_mode' : "'office' AS work_mode";
     $selSource     = in_array('source', $attCols, true) ? 'a.source' : "'web' AS source";
     $selBranchIn   = in_array('branch_in', $attCols, true) ? 'a.branch_in' : 'NULL AS branch_in';
@@ -310,6 +318,9 @@ if ($endpoint === 'attendance/summary') {
     } else {
         if ($from === '') $from = date('Y-m-01');
         if ($to === '')   $to   = date('Y-m-d');
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) {
+            hrmis_json_out(['status' => 'error', 'error' => 'invalid_date', 'message' => 'Parameters from/to must be YYYY-MM-DD (or pass month=YYYY-MM).'], 400);
+        }
     }
 
     $workStartStr  = get_system_setting($conn, 'hrmis_work_start_time', '08:00');
@@ -450,6 +461,9 @@ if ($endpoint === 'live-status') {
     }
 
     $date   = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        hrmis_json_out(['status' => 'error', 'error' => 'invalid_date', 'message' => 'Parameter date must be in YYYY-MM-DD format.'], 400);
+    }
     $branch = trim((string)($_GET['branch'] ?? ''));
 
     $attCols = db_table_columns($conn, 'attendance');
@@ -461,7 +475,7 @@ if ($endpoint === 'live-status') {
             FROM staff s
             LEFT JOIN attendance a ON a.staff_id = s.staff_id AND DATE(a.clock_in) = ?
             WHERE s.deleted_at IS NULL" . ($branch !== '' ? " AND s.branch = ?" : "") . "
-            ORDER BY s.full_name ASC";
+            ORDER BY s.full_name ASC, a.id DESC";
 
     $stmt = $conn->prepare($sql);
     $clockedInNow = [];

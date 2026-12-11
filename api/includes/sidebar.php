@@ -400,7 +400,8 @@ $user_role_label = $is_admin ? 'Administrator' : 'Staff Employee';
 </nav>
 
 <!-- Audio Feedback Engine -->
-<script src="/asset/js/attendance-audio.js" defer></script>
+<?php $__sidebar_audio_v = @filemtime(dirname(__DIR__, 2) . '/asset/js/attendance-audio.js') ?: time(); ?>
+<script src="/asset/js/attendance-audio.js?v=<?php echo $__sidebar_audio_v; ?>" defer></script>
 
 <script>
 (function () {

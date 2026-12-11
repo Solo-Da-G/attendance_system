@@ -235,9 +235,10 @@ if ($type === 'clock_in') {
     $body  = "It is " . date('h:i A') . " (close of work). Please clock out now before the 7:00 PM cutoff!";
 }
 
-$scheme = (function_exists('is_https_request') && is_https_request()) ? 'https' : 'http';
-$host   = $_SERVER['HTTP_HOST'] ?? 'localhost';
-$appUrl = $scheme . '://' . $host . '/api/dashboard.php?alarm_action=' . $type;
+$scheme  = (function_exists('is_https_request') && is_https_request()) ? 'https' : 'http';
+$rawHost = (string)($_SERVER['HTTP_HOST'] ?? 'localhost');
+$host    = preg_replace('/[^a-zA-Z0-9.\-:]/', '', $rawHost) ?: 'localhost';
+$appUrl  = $scheme . '://' . $host . '/api/dashboard.php?alarm_action=' . $type;
 
 $results = [
     'slot'              => $slot,
@@ -302,13 +303,14 @@ foreach ($targets as $staff) {
         $results['push_failed'] += $pushRes['failed'];
     }
 
-    // Optional Brevo Email fallback: send if staff has no push device OR on the final slot of the day
+    // Optional Brevo Email fallback: send at most ONCE per type (clock_in/clock_out) per day to avoid spam
     if ($emailFallback && !empty($staff['email']) && ($pushRes['sent'] === 0 || $isFinalSlot)) {
+        $emailSlotKey = $type . '_email_daily';
         $canEmail = true;
         if (!$force) {
             $chkE = $conn->prepare("SELECT id FROM `reminder_dispatch_log` WHERE reminder_date = ? AND slot = ? AND staff_id = ? AND channel = 'email' LIMIT 1");
             if ($chkE) {
-                $chkE->bind_param("sss", $today, $slot, $sid);
+                $chkE->bind_param("sss", $today, $emailSlotKey, $sid);
                 $chkE->execute();
                 $canEmail = ($chkE->get_result()->num_rows === 0);
                 $chkE->close();
@@ -318,7 +320,7 @@ foreach ($targets as $staff) {
             $results['email_sent']++;
             if (!$force) {
                 $insE = $conn->prepare("INSERT IGNORE INTO `reminder_dispatch_log` (reminder_date, slot, staff_id, channel) VALUES (?, ?, ?, 'email')");
-                if ($insE) { $insE->bind_param("sss", $today, $slot, $sid); $insE->execute(); $insE->close(); }
+                if ($insE) { $insE->bind_param("sss", $today, $emailSlotKey, $sid); $insE->execute(); $insE->close(); }
             }
         }
     }

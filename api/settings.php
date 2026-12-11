@@ -709,7 +709,7 @@ $cron_trigger_url      = $hrmis_base_url . '/api/cron_attendance_reminders.php?k
                 <div style="font-size:12.5px; font-weight:800; color:#991b1b; margin-bottom:6px;">⚡ Automatic Background Trigger URL (Schedule every 5 mins on free cron-job.org)</div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
                     <input type="text" id="cronTriggerUrlField" value="<?php echo htmlspecialchars($cron_trigger_url); ?>" readonly style="flex:1; min-width:220px; padding:8px 10px; border-radius:8px; border:1px solid #e2e8f0; background:#f8fafc; font-family:monospace; font-size:11.5px;">
-                    <button type="button" onclick="copyTextValue(document.getElementById('cronTriggerUrlField').value, 'Cron Trigger URL copied!')" class="backup-btn" style="background:#334155; border:none; cursor:pointer; padding:8px 12px;">📋 Copy URL</button>
+                    <button type="button" onclick="copyTextValue(document.getElementById('cronTriggerUrlField').value, 'Cron Trigger URL copied!', 'alarmSettingsToast')" class="backup-btn" style="background:#334155; border:none; cursor:pointer; padding:8px 12px;">📋 Copy URL</button>
                 </div>
                 <div style="font-size:11.5px; color:#64748b; margin-top:6px;">
                     Create a free 5-minute HTTP GET job at <strong>cron-job.org</strong> pointing to the URL above. Every time a scheduled alarm minute hits, the server pushes encrypted VAPID alarms straight to every unclocked staff member's phone — even when the app is closed!
@@ -872,10 +872,10 @@ function showHubNotice(boxId, message, isOk) {
     box.textContent = message;
 }
 
-function copyTextValue(text, msg) {
+function copyTextValue(text, msg, toastId = 'hrmisToast') {
     if (!text) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => showHubNotice('hrmisToast', '📋 ' + (msg || 'Copied!'), true));
+        navigator.clipboard.writeText(text).then(() => showHubNotice(toastId, '📋 ' + (msg || 'Copied!'), true));
     } else {
         const ta = document.createElement('textarea');
         ta.value = text;
@@ -883,12 +883,12 @@ function copyTextValue(text, msg) {
         ta.select();
         document.execCommand('copy');
         document.body.removeChild(ta);
-        showHubNotice('hrmisToast', '📋 ' + (msg || 'Copied!'), true);
+        showHubNotice(toastId, '📋 ' + (msg || 'Copied!'), true);
     }
 }
 
 async function hrmisPost(payload) {
-    const res = await fetch('/api/hrmis_manage.php', {
+    const res = await fetch('hrmis_manage.php', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -1020,7 +1020,7 @@ async function triggerInstantAlarm(type) {
     if (!confirm(`Send an immediate ${label} background alarm push (and email fallback if enabled) to all staff who haven't clocked ${type === 'clock_out' ? 'out' : 'in'} today?`)) return;
     showHubNotice('alarmSettingsToast', `⏳ Sending ${label} alarm pushes to unclocked staff...`, true);
     try {
-        const res = await fetch(`/api/cron_attendance_reminders.php?force=1&slot=${encodeURIComponent(type)}`, { credentials: 'include' });
+        const res = await fetch(`cron_attendance_reminders.php?force=1&slot=${encodeURIComponent(type)}`, { credentials: 'include' });
         const data = await res.json();
         if (data.status === 'success' && data.data) {
             const d = data.data;

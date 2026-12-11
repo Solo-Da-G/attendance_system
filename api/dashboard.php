@@ -4004,6 +4004,19 @@ function dismissAttendanceReminder() {
     }
 }
 
+async function syncLiveAttendanceState() {
+    try {
+        const res = await fetch('/api/push_subscribe.php?action=check_status', { credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.status === 'success' && data.is_staff) {
+            USER_ATTENDANCE_STATE.clockedIn = !!data.clocked_in;
+            USER_ATTENDANCE_STATE.clockedOut = !!data.clocked_out;
+            if (data.clock_in_time) USER_ATTENDANCE_STATE.clockInTime = data.clock_in_time;
+        }
+    } catch (_) {}
+}
+
 function snoozeAttendanceReminder(minutes = 10) {
     const snoozeType = activeAlarmType;
     dismissAttendanceReminder();
@@ -4011,7 +4024,8 @@ function snoozeAttendanceReminder(minutes = 10) {
     const wakeAt = Date.now() + (minutes * 60 * 1000);
     localStorage.setItem('tds_alarm_snooze_until_' + getTodayStorageKey(), String(wakeAt));
     showTopNotification(`⏰ Alarm snoozed for ${minutes} minutes. We will remind you again if you haven't clocked ${snoozeType === 'clock_out' ? 'out' : 'in'}.`, true);
-    alarmSnoozeTimeout = setTimeout(() => {
+    alarmSnoozeTimeout = setTimeout(async () => {
+        await syncLiveAttendanceState();
         if ((snoozeType === 'clock_in' && !USER_ATTENDANCE_STATE.clockedIn) ||
             (snoozeType === 'clock_out' && USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut)) {
             showAttendanceReminderModal(snoozeType, 'snooze_ring', true);
@@ -4040,9 +4054,11 @@ function parseTimeToMins(hhmm) {
     return parts[0] * 60 + parts[1];
 }
 
+let isCheckingReminders = false;
+
 // Check every 20 seconds against configured alarm slots (plus missed-window catch-up)
-function checkAttendanceReminders() {
-    if (!USER_ATTENDANCE_STATE.isStaff || !ALARM_SCHEDULE.enabled) return;
+async function checkAttendanceReminders() {
+    if (!USER_ATTENDANCE_STATE.isStaff || !ALARM_SCHEDULE.enabled || isCheckingReminders) return;
 
     const now = new Date();
     const day = now.getDay(); // 0=Sun, 6=Sat
@@ -4089,8 +4105,19 @@ function checkAttendanceReminders() {
     }
 
     if (targetSlot) {
-        localStorage.setItem('tds_alarm_' + todayKey + '_' + targetSlot, '1');
-        showAttendanceReminderModal(targetType, targetSlot, true);
+        isCheckingReminders = true;
+        try {
+            // Double-check live server status before ringing so RFID/ZKTeco/other-device punches never trigger a false alarm
+            await syncLiveAttendanceState();
+            const stillNeedsAlert = (targetType === 'clock_in' && !USER_ATTENDANCE_STATE.clockedIn) ||
+                                    (targetType === 'clock_out' && USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut);
+            if (stillNeedsAlert) {
+                localStorage.setItem('tds_alarm_' + todayKey + '_' + targetSlot, '1');
+                showAttendanceReminderModal(targetType, targetSlot, true);
+            }
+        } finally {
+            isCheckingReminders = false;
+        }
     }
 }
 
@@ -4116,6 +4143,11 @@ async function registerVapidPushSubscription(silent = false) {
         }
 
         const appServerKey = urlBase64ToUint8Array(keyData.public_key);
+        // Ensure latest sw.js is registered & updated before waiting on ready
+        try {
+            const existingReg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+            if (existingReg && existingReg.update) existingReg.update().catch(() => {});
+        } catch (_) {}
         const reg = await navigator.serviceWorker.ready;
 
         // Register Periodic Background Sync if supported (Android/Chrome PWA extra layer)

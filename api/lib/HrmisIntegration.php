@@ -85,7 +85,8 @@ if (!function_exists('hrmis_get_base_url')) {
     function hrmis_get_base_url(): string
     {
         $scheme = (function_exists('is_https_request') && is_https_request()) ? 'https' : 'http';
-        $host   = $_SERVER['HTTP_HOST'] ?? 'localhost';
+        $rawHost = (string)($_SERVER['HTTP_HOST'] ?? 'localhost');
+        $host    = preg_replace('/[^a-zA-Z0-9.\-:]/', '', $rawHost) ?: 'localhost';
         return $scheme . '://' . $host;
     }
 }
