@@ -101,11 +101,12 @@ if ($requestedSlot !== '') {
     $type = (stripos($requestedSlot, 'out') !== false || stripos($requestedSlot, 'evening') !== false) ? 'clock_out' : 'clock_in';
     $isFinalSlot = true;
 } else {
-    // Match any configured slot whose time is within [target, target + 14 min]
-    foreach ($clockInTimes as $idx => $t) {
+    // Match the most recent configured slot within [target, target + 9 min] so closely spaced slots (e.g. 17:05 & 17:15) never shadow each other
+    for ($idx = count($clockInTimes) - 1; $idx >= 0; $idx--) {
+        $t = $clockInTimes[$idx];
         [$hh, $mm] = array_map('intval', explode(':', $t));
         $targetMin = $hh * 60 + $mm;
-        if ($nowMinutes >= $targetMin && $nowMinutes <= $targetMin + 14) {
+        if ($nowMinutes >= $targetMin && $nowMinutes <= $targetMin + 9) {
             $slot = 'clock_in_' . str_replace(':', '', $t);
             $type = 'clock_in';
             $isFinalSlot = ($idx === count($clockInTimes) - 1);
@@ -113,10 +114,11 @@ if ($requestedSlot !== '') {
         }
     }
     if ($slot === '') {
-        foreach ($clockOutTimes as $idx => $t) {
+        for ($idx = count($clockOutTimes) - 1; $idx >= 0; $idx--) {
+            $t = $clockOutTimes[$idx];
             [$hh, $mm] = array_map('intval', explode(':', $t));
             $targetMin = $hh * 60 + $mm;
-            if ($nowMinutes >= $targetMin && $nowMinutes <= $targetMin + 14) {
+            if ($nowMinutes >= $targetMin && $nowMinutes <= $targetMin + 9) {
                 $slot = 'clock_out_' . str_replace(':', '', $t);
                 $type = 'clock_out';
                 $isFinalSlot = ($idx === count($clockOutTimes) - 1);
@@ -251,6 +253,7 @@ $results = [
     'email_sent'        => 0,
     'already_notified'  => 0,
     'no_device_count'   => 0,
+    'push_errors'       => [],
 ];
 
 foreach ($targets as $staff) {
@@ -301,6 +304,11 @@ foreach ($targets as $staff) {
         }
     } else {
         $results['push_failed'] += $pushRes['failed'];
+        if (!empty($pushRes['errors'])) {
+            foreach ($pushRes['errors'] as $errStr) {
+                $results['push_errors'][] = $sid . ': ' . $errStr;
+            }
+        }
     }
 
     // Optional Brevo Email fallback: send at most ONCE per type (clock_in/clock_out) per day to avoid spam
