@@ -4,6 +4,7 @@
  * Verifies fingerprint assertion and records attendance with source = 'fingerprint'
  */
 include(__DIR__ . "/includes/config.php");
+require_once(__DIR__ . "/lib/HrmisIntegration.php");
 
 header('Content-Type: application/json');
 
@@ -199,7 +200,9 @@ if (!$record) {
     $stmt2 = $conn->prepare("INSERT INTO attendance (" . implode(', ', $insertColumns) . ") VALUES (" . implode(', ', $insertValues) . ")");
     $stmt2->bind_param($insertTypes, ...$insertParams);
     $stmt2->execute();
+    $newAttId = (int)$stmt2->insert_id;
     $stmt2->close();
+    hrmis_emit_attendance_event($conn, 'attendance.clock_in', $staff_id, $newAttId);
 
     // Log in audit log
     try {
@@ -291,6 +294,7 @@ if (!$record) {
     $stmt3->bind_param($updateTypes, ...$updateParams);
     $stmt3->execute();
     $stmt3->close();
+    hrmis_emit_attendance_event($conn, 'attendance.clock_out', $staff_id, (int)$record['id']);
 
     // Log in audit log
     try {

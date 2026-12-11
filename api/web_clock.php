@@ -41,6 +41,7 @@ register_shutdown_function(function () {
 function dbg_log($msg) { @error_log('[web_clock] ' . $msg); }
 include(__DIR__ . "/includes/config.php");
 include(__DIR__ . "/lib/Geolocation.php");
+require_once(__DIR__ . "/lib/HrmisIntegration.php");
 
 // ──────────────────────────────────────────────────────────────────
 // AUDIT HELPER
@@ -254,10 +255,12 @@ if ($action === 'clock_in') {
     }
     $stmt->bind_param($insertTypes, ...$insertParams);
     if ($stmt->execute()) {
+        $newAttId = (int)$stmt->insert_id;
         $auditDetail = ($work_mode === 'wfh') 
             ? "Remote clock-in (Work From Home). Lat: $lat, Lng: $lng" 
             : "Daily clock-in at branch: $clock_branch";
         audit_clock_event($conn, $staff_id, $staff_full_name, 'clock_in', $auditDetail);
+        hrmis_emit_attendance_event($conn, 'attendance.clock_in', $staff_id, $newAttId);
 
         $successMsg = ($work_mode === 'wfh')
             ? "✅ Clocked in successfully from home! (Remote WFH Mode)"
@@ -342,6 +345,7 @@ if ($action === 'clock_in') {
         if ($stmt->execute()) {
             $auditDetail = "Session closed. Duration: {$total_hours}h. Mode: {$final_mode}. In: {$prev_branch}, Out: {$clock_branch}";
             audit_clock_event($conn, $staff_id, $staff_full_name, 'clock_out', $auditDetail);
+            hrmis_emit_attendance_event($conn, 'attendance.clock_out', $staff_id, (int)$record['id']);
 
             $modeTag = ($final_mode === 'hybrid') 
                 ? '🔄 Hybrid Shift (Home ➔ Office)' 

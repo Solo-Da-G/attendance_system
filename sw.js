@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tds-attendance-v3';
+const CACHE_NAME = 'tds-attendance-v4';
 const ASSETS = [
   '/',
   '/asset/css/style.css',
@@ -34,9 +34,14 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Network first with cache fallback for dynamic PHP app
   if (event.request.method !== 'GET') return;
-  
+
+  // Never cache dynamic API endpoints
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith('/api/')) {
+    return;
+  }
+
   event.respondWith(
     fetch(event.request)
       .then((response) => {
@@ -52,14 +57,57 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// ── Web Push Notifications Listener (Background Reminders) ──
+// Helper: show persistent alarm-style OS notification
+function showAlarmNotification(data) {
+  const type = data.type === 'clock_out' ? 'clock_out' : 'clock_in';
+  const title = data.title || (type === 'clock_out'
+    ? '🚨 ALARM: You Have Not Clocked Out Today!'
+    : '🚨 ALARM: You Have Not Clocked In Today!');
+  const body = data.body || (type === 'clock_out'
+    ? 'It is close of work! Tap now to clock out before 7:00 PM.'
+    : 'You have not clocked in yet today. Tap now to verify your attendance!');
+  const targetUrl = data.url || ('/api/dashboard.php?alarm_action=' + type);
+
+  const options = {
+    body: body,
+    icon: data.icon || '/asset/img/icon-192.png',
+    badge: data.badge || '/asset/img/icon-192.png',
+    tag: 'tds-attendance-alarm-' + type,
+    renotify: true,
+    silent: false,
+    requireInteraction: true,
+    vibrate: [500, 200, 500, 200, 800, 200, 500, 200, 800],
+    timestamp: (data.timestamp ? data.timestamp * 1000 : Date.now()),
+    data: {
+      url: targetUrl,
+      type: type,
+      slot: data.slot || 'push'
+    },
+    actions: [
+      {
+        action: 'clock_now',
+        title: type === 'clock_out' ? '👆 Clock Out Now' : '👆 Clock In Now'
+      },
+      {
+        action: 'snooze',
+        title: '⏰ Snooze 10m'
+      }
+    ]
+  };
+
+  return self.registration.showNotification(title, options);
+}
+
+// ── Web Push Notifications Listener (Fires even when app/browser is CLOSED) ──
 self.addEventListener('push', (event) => {
   let data = {
-    title: '⏰ TDS Attendance Reminder',
-    body: 'Please remember to verify your attendance for today.',
+    type: 'clock_in',
+    alarm: true,
+    title: '🚨 ALARM: TDS Attendance Reminder',
+    body: 'Please remember to clock in or out for today.',
     icon: '/asset/img/icon-192.png',
     badge: '/asset/img/icon-192.png',
-    url: '/api/dashboard.php'
+    url: '/api/dashboard.php?alarm_action=clock_in'
   };
 
   if (event.data) {
@@ -70,35 +118,100 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const options = {
-    body: data.body,
-    icon: data.icon || '/asset/img/icon-192.png',
-    badge: data.badge || '/asset/img/icon-192.png',
-    vibrate: [300, 150, 300, 150, 500],
-    data: { url: data.url || '/api/dashboard.php' },
-    actions: [
-      { action: 'open', title: '👆 Open Attendance' }
-    ],
-    requireInteraction: true
-  };
-
-  event.waitUntil(self.registration.showNotification(data.title, options));
+  event.waitUntil(
+    Promise.all([
+      showAlarmNotification(data),
+      // Also wake up any open tabs so the loud in-app alarm rings immediately
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+        clientList.forEach((client) => {
+          try {
+            client.postMessage({ type: 'ATTENDANCE_ALARM_PUSH', payload: data });
+          } catch (_) {}
+        });
+      })
+    ])
+  );
 });
 
+// ── Notification Click / Action Buttons ──
 self.addEventListener('notificationclick', (event) => {
+  const notifData = (event.notification && event.notification.data) || {};
+  const targetUrl = notifData.url || '/api/dashboard.php';
+  const type = notifData.type || 'clock_in';
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/api/dashboard.php';
+
+  if (event.action === 'snooze') {
+    // Tell any open client to snooze 10 min
+    event.waitUntil(
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+        clientList.forEach((c) => {
+          try { c.postMessage({ type: 'ATTENDANCE_ALARM_SNOOZE', alarmType: type, minutes: 10 }); } catch (_) {}
+        });
+      })
+    );
+    return;
+  }
 
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (let client of clientList) {
-        if (client.url.includes('/api/dashboard.php') && 'focus' in client) {
-          return client.focus();
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.includes('dashboard') && 'focus' in client) {
+          client.focus();
+          try {
+            client.postMessage({ type: 'ATTENDANCE_ALARM_FOCUS_CLOCK', alarmType: type });
+          } catch (_) {}
+          return;
         }
       }
-      if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
       }
     })
+  );
+});
+
+// ── Periodic Background Sync (extra Android/Chrome PWA background alarm safety net) ──
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag !== 'tds-attendance-alarm-check') return;
+
+  event.waitUntil(
+    fetch('/api/push_subscribe.php?action=check_status', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((info) => {
+        if (!info || info.status !== 'success' || !info.is_staff || !info.schedule || !info.schedule.enabled) {
+          return;
+        }
+        const sched = info.schedule;
+        if (sched.weekdays_only && sched.day_of_week >= 6) return;
+
+        const nowParts = (sched.server_time || '00:00').split(':').map(Number);
+        const nowMin = nowParts[0] * 60 + nowParts[1];
+
+        const firstIn = (sched.clock_in_times && sched.clock_in_times[0]) ? sched.clock_in_times[0].split(':').map(Number) : [8, 0];
+        const firstInMin = firstIn[0] * 60 + firstIn[1];
+        const firstOut = (sched.clock_out_times && sched.clock_out_times[0]) ? sched.clock_out_times[0].split(':').map(Number) : [17, 5];
+        const firstOutMin = firstOut[0] * 60 + firstOut[1];
+
+        // Morning missed clock-in (between first scheduled time and 11:30 AM)
+        if (!info.clocked_in && nowMin >= firstInMin && nowMin <= 690) {
+          return showAlarmNotification({
+            type: 'clock_in',
+            title: '🚨 ALARM: You Have Not Clocked In Today!',
+            body: 'It is ' + sched.server_time + '. You have not clocked in yet today — tap to punch attendance now!',
+            url: '/api/dashboard.php?alarm_action=clock_in'
+          });
+        }
+
+        // Evening missed clock-out (between first scheduled clock-out time and 7:00 PM)
+        if (info.clocked_in && !info.clocked_out && nowMin >= firstOutMin && nowMin < 1140) {
+          return showAlarmNotification({
+            type: 'clock_out',
+            title: '🚨 ALARM: You Have Not Clocked Out Today!',
+            body: 'It is ' + sched.server_time + '. Please remember to clock out before the 7:00 PM cutoff!',
+            url: '/api/dashboard.php?alarm_action=clock_out'
+          });
+        }
+      })
+      .catch(() => {})
   );
 });

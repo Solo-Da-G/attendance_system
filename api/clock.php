@@ -1,5 +1,6 @@
 <?php
 include(__DIR__ . "/includes/config.php");
+require_once(__DIR__ . "/lib/HrmisIntegration.php");
 
 header('Content-Type: application/json');
 
@@ -83,7 +84,9 @@ if (!$record) {
     $stmt2 = $conn->prepare("INSERT INTO attendance (staff_id, clock_in, status, source, lat_in, lng_in, is_geofenced, branch_in, work_mode) VALUES (?, ?, 'in', 'web', ?, ?, 1, ?, 'office')");
     $stmt2->bind_param("ssdds", $staff_id, $current_time, $lat, $lng, $branch_name);
     $stmt2->execute();
+    $newAttId = (int)$stmt2->insert_id;
     $stmt2->close();
+    hrmis_emit_attendance_event($conn, 'attendance.clock_in', $staff_id, $newAttId);
     echo json_encode(["status" => "success", "message" => "Clock-in recorded at $current_time 📍 $branch_name"]);
 } elseif ($record['clock_out'] === null) {
     // Clock out
@@ -99,6 +102,7 @@ if (!$record) {
     $stmt3->bind_param("sdddssi", $current_time, $total_hours, $lat, $lng, $branch_name, $final_mode, $record['id']);
     $stmt3->execute();
     $stmt3->close();
+    hrmis_emit_attendance_event($conn, 'attendance.clock_out', $staff_id, (int)$record['id']);
     echo json_encode(["status" => "success", "message" => "Clock-out recorded at $current_time 📍 $branch_name. Total hours: $total_hours"]);
 } else {
     // Already completed attendance for today

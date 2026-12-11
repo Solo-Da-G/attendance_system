@@ -1084,17 +1084,28 @@ if ($staff_id) {
     <!-- Hidden date string element for JS clock updater -->
     <span id="liveDateStr" style="display:none;"></span>
 
-    <!-- Web Push Attendance Reminder Prompt Banner -->
+    <!-- Web Push Attendance Alarm Banner -->
     <div id="webPushPromptBanner" class="web-push-prompt-banner" style="display:none;">
         <div class="web-push-prompt-content">
-            <span class="web-push-prompt-icon">🔔</span>
+            <span class="web-push-prompt-icon">🚨</span>
             <div class="web-push-prompt-text">
-                <strong>Stay on Schedule:</strong> Turn on alerts to receive attendance reminders at <strong>8:00 AM</strong> &amp; <strong>5:05 PM</strong>.
+                <strong>Background Alarm Alerts:</strong> Turn on push alarms so your phone alerts you at scheduled clock-in &amp; clock-out times <strong>even when the app is closed</strong>.
             </div>
         </div>
         <div class="web-push-prompt-btns">
-            <button type="button" class="btn-enable-push" onclick="enablePushNotifications()">Turn On Alerts</button>
+            <button type="button" class="btn-enable-push" id="btnEnablePushAlerts" onclick="enablePushNotifications()">🔔 Turn On Alarm Alerts</button>
             <button type="button" class="btn-dismiss-push" onclick="dismissPushPrompt()" aria-label="Dismiss">✕</button>
+        </div>
+    </div>
+
+    <!-- Active Background Push Status Strip (shown once push alerts are enabled) -->
+    <div id="webPushActiveBar" style="display:none; background:rgba(16,185,129,0.09); border:1px solid rgba(16,185,129,0.35); border-radius:12px; padding:10px 16px; margin-bottom:16px; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:13px; color:#065f46;">
+        <div style="display:flex; align-items:center; gap:8px;">
+            <span>🔔</span>
+            <span id="webPushActiveText"><strong>Background Attendance Alarms Active</strong> — alerts will pop up even when the app is closed.</span>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+            <button type="button" onclick="sendTestBackgroundAlarm()" style="background:#059669; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:700; cursor:pointer;">🧪 Test Alarm Push</button>
         </div>
     </div>
 
@@ -2116,20 +2127,26 @@ if ($staff_id) {
       <div class="admin-notif-toast-meta" id="adminNotifMeta"></div>
   </div>
 
-  <!-- High-Priority Attendance Reminder Modal -->
+  <!-- High-Priority Attendance Alarm Modal -->
   <div id="attendanceReminderModal" class="att-reminder-modal-overlay" style="display:none;" role="dialog" aria-modal="true">
       <div class="att-reminder-card">
-          <div class="att-reminder-pulse-icon" id="attReminderIcon">⏰</div>
-          <div class="att-reminder-badge" id="attReminderBadge">⚠️ ATTENDANCE ALERT</div>
+          <div class="att-reminder-pulse-icon" id="attReminderIcon">🚨</div>
+          <div class="att-reminder-badge" id="attReminderBadge">🚨 ATTENDANCE ALARM RINGING</div>
+          <div id="attReminderClock" style="font-size:2rem; font-weight:900; color:#0f172a; letter-spacing:1px; margin:4px 0 8px; font-variant-numeric:tabular-nums;">--:--</div>
           <h3 id="attReminderTitle" class="att-reminder-title">You Have Not Clocked In Today!</h3>
           <p id="attReminderMsg" class="att-reminder-msg">It is currently <strong>08:15 AM</strong>. Please verify your attendance now to maintain your punctuality score.</p>
-          <div class="att-reminder-actions">
+          <div class="att-reminder-actions" style="display:flex; flex-direction:column; gap:10px;">
               <button type="button" id="attReminderActionBtn" class="att-reminder-btn-primary" onclick="handleReminderPunchAction()">
                   👆 Punch Attendance Now
               </button>
-              <button type="button" class="att-reminder-btn-secondary" onclick="dismissAttendanceReminder()">
-                  Dismiss Reminder
-              </button>
+              <div style="display:flex; gap:10px;">
+                  <button type="button" class="att-reminder-btn-secondary" style="flex:1; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; font-weight:700;" onclick="snoozeAttendanceReminder(10)">
+                      ⏰ Snooze 10m
+                  </button>
+                  <button type="button" class="att-reminder-btn-secondary" style="flex:1;" onclick="dismissAttendanceReminder()">
+                      🔕 Stop Alarm
+                  </button>
+              </div>
           </div>
       </div>
   </div>
@@ -3848,9 +3865,14 @@ async function submitCardClock() {
 })();
 
 // ════════════════════════════════════════════════════════════════════
-// ⏰ IN-APP ATTENDANCE REMINDER SYSTEM & WEB PUSH NOTIFICATIONS
-// (8:00 AM, 8:15 AM for Clock-In | 5:05 PM, 5:15 PM for Clock-Out)
+// 🚨 ALARM-STYLE ATTENDANCE REMINDER SYSTEM & TRUE VAPID WEB PUSH
 // ════════════════════════════════════════════════════════════════════
+<?php
+$rem_enabled   = get_system_setting($conn, 'reminder_enabled', '1') === '1';
+$rem_weekdays  = get_system_setting($conn, 'reminder_weekdays_only', '1') === '1';
+$rem_in_times  = array_values(array_filter(array_map('trim', explode(',', get_system_setting($conn, 'reminder_clock_in_times', '08:00,08:15,08:30')))));
+$rem_out_times = array_values(array_filter(array_map('trim', explode(',', get_system_setting($conn, 'reminder_clock_out_times', '17:05,17:15,17:30')))));
+?>
 const USER_ATTENDANCE_STATE = {
     isStaff: <?php echo $staff_id ? 'true' : 'false'; ?>,
     clockedIn: <?php echo (!empty($today_records)) ? 'true' : 'false'; ?>,
@@ -3858,71 +3880,143 @@ const USER_ATTENDANCE_STATE = {
     clockInTime: <?php echo (!empty($today_records)) ? json_encode(date('h:i A', strtotime($today_records[0]['clock_in']))) : 'null'; ?>
 };
 
+const ALARM_SCHEDULE = {
+    enabled: <?php echo $rem_enabled ? 'true' : 'false'; ?>,
+    weekdaysOnly: <?php echo $rem_weekdays ? 'true' : 'false'; ?>,
+    clockInTimes: <?php echo json_encode(!empty($rem_in_times) ? $rem_in_times : ['08:00', '08:15', '08:30']); ?>,
+    clockOutTimes: <?php echo json_encode(!empty($rem_out_times) ? $rem_out_times : ['17:05', '17:15', '17:30']); ?>
+};
+
+let activeAlarmType = 'clock_in';
+let alarmClockInterval = null;
+let alarmSnoozeTimeout = null;
+
 function getTodayStorageKey() {
     const d = new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
-function showAttendanceReminderModal(type, slot) {
+function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+        outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+}
+
+// Fire native OS notification even if user is in another tab/app
+async function fireSystemAlarmNotification(type, title, body) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    try {
+        if ('serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.ready;
+            if (reg && reg.showNotification) {
+                await reg.showNotification(title, {
+                    body: body,
+                    icon: '/asset/img/icon-192.png',
+                    badge: '/asset/img/icon-192.png',
+                    tag: 'tds-attendance-alarm-' + type,
+                    renotify: true,
+                    requireInteraction: true,
+                    silent: false,
+                    vibrate: [500, 200, 500, 200, 800, 200, 500],
+                    data: { url: '/api/dashboard.php?alarm_action=' + type, type: type },
+                    actions: [
+                        { action: 'clock_now', title: type === 'clock_out' ? '👆 Clock Out Now' : '👆 Clock In Now' },
+                        { action: 'snooze', title: '⏰ Snooze 10m' }
+                    ]
+                });
+                return;
+            }
+        }
+        new Notification(title, { body: body, icon: '/asset/img/icon-192.png', requireInteraction: true });
+    } catch (_) {}
+}
+
+function showAttendanceReminderModal(type, slot, alsoNotifyOS = true) {
+    activeAlarmType = type === 'clock_out' ? 'clock_out' : 'clock_in';
     const modal = document.getElementById('attendanceReminderModal');
     const icon = document.getElementById('attReminderIcon');
     const badge = document.getElementById('attReminderBadge');
+    const clockEl = document.getElementById('attReminderClock');
     const title = document.getElementById('attReminderTitle');
     const msg = document.getElementById('attReminderMsg');
     const actionBtn = document.getElementById('attReminderActionBtn');
     if (!modal) return;
 
+    const updateClock = () => {
+        const now = new Date();
+        if (clockEl) {
+            clockEl.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+    };
+    updateClock();
+    if (alarmClockInterval) clearInterval(alarmClockInterval);
+    alarmClockInterval = setInterval(updateClock, 1000);
+
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    let osTitle = '';
+    let osBody = '';
 
-    if (type === 'clock_out') {
-        if (icon) {
-            icon.textContent = '🏠';
-            icon.className = 'att-reminder-pulse-icon blue';
-        }
-        if (badge) {
-            badge.textContent = '🔔 CLOSE OF WORK ALERT';
-            badge.className = 'att-reminder-badge blue';
-        }
-        if (title) title.textContent = 'Time to Clock Out!';
-        if (msg) msg.innerHTML = `It is currently <strong>${timeStr}</strong>. Your shift has concluded for the day. Please remember to clock out before leaving.`;
-        if (actionBtn) {
-            actionBtn.textContent = '👆 Clock Out Now';
-            actionBtn.className = 'att-reminder-btn-primary blue';
-        }
+    if (activeAlarmType === 'clock_out') {
+        if (icon) { icon.textContent = '🚨'; icon.className = 'att-reminder-pulse-icon blue'; }
+        if (badge) { badge.textContent = '🚨 CLOSE OF WORK ALARM'; badge.className = 'att-reminder-badge blue'; }
+        if (title) title.textContent = 'You Have Not Clocked Out Today!';
+        if (msg) msg.innerHTML = `It is currently <strong>${timeStr}</strong>. Your shift has concluded for the day. Please clock out before the <strong>7:00 PM</strong> cutoff.`;
+        if (actionBtn) { actionBtn.textContent = '👆 Clock Out Now'; actionBtn.className = 'att-reminder-btn-primary blue'; }
+        osTitle = '🚨 ALARM: You Have Not Clocked Out Today!';
+        osBody = `It is ${timeStr}. Please clock out now before the 7:00 PM cutoff!`;
     } else {
-        if (icon) {
-            icon.textContent = '⏰';
-            icon.className = 'att-reminder-pulse-icon';
-        }
-        if (badge) {
-            badge.textContent = '⚠️ ATTENDANCE REMINDER';
-            badge.className = 'att-reminder-badge';
-        }
+        if (icon) { icon.textContent = '🚨'; icon.className = 'att-reminder-pulse-icon'; }
+        if (badge) { badge.textContent = '🚨 CLOCK-IN ALARM RINGING'; badge.className = 'att-reminder-badge'; }
         if (title) title.textContent = 'You Have Not Clocked In Today!';
-        if (msg) msg.innerHTML = `It is currently <strong>${timeStr}</strong>. You have not recorded your clock-in yet today. Please verify your attendance now.`;
-        if (actionBtn) {
-            actionBtn.textContent = '👆 Clock In Now';
-            actionBtn.className = 'att-reminder-btn-primary';
-        }
+        if (msg) msg.innerHTML = `It is currently <strong>${timeStr}</strong>. You have not recorded your attendance yet today. Tap below to clock in immediately.`;
+        if (actionBtn) { actionBtn.textContent = '👆 Clock In Now'; actionBtn.className = 'att-reminder-btn-primary'; }
+        osTitle = '🚨 ALARM: You Have Not Clocked In Today!';
+        osBody = `It is ${timeStr}. You haven't clocked in yet today — tap to punch attendance now!`;
     }
 
     modal.style.display = 'flex';
 
-    // Vibrate phone
-    if ('vibrate' in navigator) {
-        try { navigator.vibrate([400, 150, 400, 150, 600]); } catch(_) {}
+    // Start repeating loud alarm siren + voice + phone vibration
+    if (window.TDSAudio && typeof TDSAudio.startAlarmLoop === 'function') {
+        try { TDSAudio.startAlarmLoop(activeAlarmType); } catch(_) {}
+    } else if (window.TDSAudio) {
+        try { TDSAudio.playReminder(activeAlarmType); } catch(_) {}
     }
 
-    // Play loud attention-grabbing chime & voice
-    if (window.TDSAudio) {
-        try { TDSAudio.playReminder(type); } catch(_) {}
+    // Also fire native OS notification so it pops up even if the browser is minimized/backgrounded
+    if (alsoNotifyOS) {
+        fireSystemAlarmNotification(activeAlarmType, osTitle, osBody);
     }
 }
 
 function dismissAttendanceReminder() {
     const modal = document.getElementById('attendanceReminderModal');
     if (modal) modal.style.display = 'none';
+    if (alarmClockInterval) { clearInterval(alarmClockInterval); alarmClockInterval = null; }
+    if (window.TDSAudio && typeof TDSAudio.stopAlarmLoop === 'function') {
+        try { TDSAudio.stopAlarmLoop(); } catch(_) {}
+    }
+}
+
+function snoozeAttendanceReminder(minutes = 10) {
+    const snoozeType = activeAlarmType;
+    dismissAttendanceReminder();
+    if (alarmSnoozeTimeout) clearTimeout(alarmSnoozeTimeout);
+    const wakeAt = Date.now() + (minutes * 60 * 1000);
+    localStorage.setItem('tds_alarm_snooze_until_' + getTodayStorageKey(), String(wakeAt));
+    showTopNotification(`⏰ Alarm snoozed for ${minutes} minutes. We will remind you again if you haven't clocked ${snoozeType === 'clock_out' ? 'out' : 'in'}.`, true);
+    alarmSnoozeTimeout = setTimeout(() => {
+        if ((snoozeType === 'clock_in' && !USER_ATTENDANCE_STATE.clockedIn) ||
+            (snoozeType === 'clock_out' && USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut)) {
+            showAttendanceReminderModal(snoozeType, 'snooze_ring', true);
+        }
+    }, minutes * 60 * 1000);
 }
 
 function handleReminderPunchAction() {
@@ -3934,110 +4028,210 @@ function handleReminderPunchAction() {
         const card = document.querySelector('.clocking-card');
         if (card) {
             card.style.transition = 'box-shadow 0.3s';
-            card.style.boxShadow = '0 0 0 4px rgba(37, 99, 235, 0.4)';
+            card.style.boxShadow = '0 0 0 4px rgba(37, 99, 235, 0.45)';
             setTimeout(() => { card.style.boxShadow = ''; }, 2500);
         }
     }
 }
 
-// Check every 25 seconds if a target reminder window has been reached
+function parseTimeToMins(hhmm) {
+    const parts = String(hhmm || '').split(':').map(Number);
+    if (parts.length < 2 || isNaN(parts[0]) || isNaN(parts[1])) return -1;
+    return parts[0] * 60 + parts[1];
+}
+
+// Check every 20 seconds against configured alarm slots (plus missed-window catch-up)
 function checkAttendanceReminders() {
-    if (!USER_ATTENDANCE_STATE.isStaff) return;
+    if (!USER_ATTENDANCE_STATE.isStaff || !ALARM_SCHEDULE.enabled) return;
 
     const now = new Date();
-    const h = now.getHours();
-    const m = now.getMinutes();
-    const todayKey = getTodayStorageKey();
+    const day = now.getDay(); // 0=Sun, 6=Sat
+    if (ALARM_SCHEDULE.weekdaysOnly && (day === 0 || day === 6)) return;
 
+    const todayKey = getTodayStorageKey();
+    const snoozeUntil = parseInt(localStorage.getItem('tds_alarm_snooze_until_' + todayKey) || '0', 10);
+    if (snoozeUntil > Date.now()) return;
+
+    const nowMins = now.getHours() * 60 + now.getMinutes();
     let targetSlot = null;
     let targetType = null;
 
-    // Morning Clock-In Windows: 08:00 - 08:05 and 08:15 - 08:20
+    // 1. Morning Clock-In Alarms (exact configured slots + catch-up up to 11:30 AM)
     if (!USER_ATTENDANCE_STATE.clockedIn) {
-        if (h === 8 && m >= 0 && m <= 5) {
-            targetSlot = 'morning_800';
-            targetType = 'clock_in';
-        } else if (h === 8 && m >= 15 && m <= 20) {
-            targetSlot = 'morning_815';
-            targetType = 'clock_in';
+        const sortedIn = [...ALARM_SCHEDULE.clockInTimes].map(parseTimeToMins).filter(m => m >= 0).sort((a, b) => a - b);
+        for (let i = sortedIn.length - 1; i >= 0; i--) {
+            const slotMin = sortedIn[i];
+            if (nowMins >= slotMin && nowMins <= 690) { // up to 11:30 AM
+                const slotKey = 'in_' + slotMin;
+                if (!localStorage.getItem('tds_alarm_' + todayKey + '_' + slotKey)) {
+                    targetSlot = slotKey;
+                    targetType = 'clock_in';
+                }
+                break;
+            }
         }
     }
 
-    // Evening Clock-Out Windows: 17:05 - 17:10 and 17:15 - 17:20
-    if (USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut) {
-        if (h === 17 && m >= 5 && m <= 10) {
-            targetSlot = 'evening_1705';
-            targetType = 'clock_out';
-        } else if (h === 17 && m >= 15 && m <= 20) {
-            targetSlot = 'evening_1715';
-            targetType = 'clock_out';
+    // 2. Evening Clock-Out Alarms (exact configured slots + catch-up up to 7:00 PM)
+    if (!targetSlot && USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut) {
+        const sortedOut = [...ALARM_SCHEDULE.clockOutTimes].map(parseTimeToMins).filter(m => m >= 0).sort((a, b) => a - b);
+        for (let i = sortedOut.length - 1; i >= 0; i--) {
+            const slotMin = sortedOut[i];
+            if (nowMins >= slotMin && nowMins < 1140) { // up to 7:00 PM
+                const slotKey = 'out_' + slotMin;
+                if (!localStorage.getItem('tds_alarm_' + todayKey + '_' + slotKey)) {
+                    targetSlot = slotKey;
+                    targetType = 'clock_out';
+                }
+                break;
+            }
         }
     }
 
     if (targetSlot) {
-        const key = 'tds_alarm_' + todayKey + '_' + targetSlot;
-        if (!localStorage.getItem(key)) {
-            localStorage.setItem(key, '1');
-            showAttendanceReminderModal(targetType, targetSlot);
-        }
+        localStorage.setItem('tds_alarm_' + todayKey + '_' + targetSlot, '1');
+        showAttendanceReminderModal(targetType, targetSlot, true);
     }
 }
 
 // Manual testing helper accessible in console
 window.triggerAttendanceReminderTest = function(type = 'clock_in') {
-    showAttendanceReminderModal(type, 'manual_test');
+    showAttendanceReminderModal(type, 'manual_test', true);
 };
 
-// ── Web Push Subscription Management ──
-async function initPushNotificationBanner() {
-    if (!('Notification' in window) || !('serviceWorker' in navigator)) {
-        return;
+// ── TRUE VAPID Web Push Subscription Registration ──
+async function registerVapidPushSubscription(silent = false) {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+        if (!silent) showTopNotification("⚠️ This browser does not support background Web Push. Install the app to your Home Screen (Android/iOS 16.4+) for background alarms.", false);
+        return false;
     }
+
+    try {
+        // 1. Fetch real VAPID P-256 public key from server
+        const keyRes = await fetch('/api/push_subscribe.php?action=vapid_public_key', { credentials: 'include' });
+        const keyData = await keyRes.json();
+        if (!keyData || keyData.status !== 'success' || !keyData.public_key) {
+            if (!silent) showTopNotification("❌ Could not load push alarm key from server.", false);
+            return false;
+        }
+
+        const appServerKey = urlBase64ToUint8Array(keyData.public_key);
+        const reg = await navigator.serviceWorker.ready;
+
+        // Register Periodic Background Sync if supported (Android/Chrome PWA extra layer)
+        if ('periodicSync' in reg) {
+            try {
+                const status = await navigator.permissions.query({ name: 'periodic-background-sync' });
+                if (status.state === 'granted') {
+                    await reg.periodicSync.register('tds-attendance-alarm-check', { minInterval: 15 * 60 * 1000 });
+                }
+            } catch (_) {}
+        }
+
+        let sub = await reg.pushManager.getSubscription();
+        // If an old subscription exists with a mismatched/null key, recreate it cleanly
+        if (sub) {
+            const existingKey = sub.options && sub.options.applicationServerKey;
+            let sameKey = false;
+            if (existingKey) {
+                const existingArr = new Uint8Array(existingKey);
+                if (existingArr.length === appServerKey.length) {
+                    sameKey = existingArr.every((v, i) => v === appServerKey[i]);
+                }
+            }
+            if (!sameKey) {
+                try { await sub.unsubscribe(); } catch (_) {}
+                sub = null;
+            }
+        }
+
+        if (!sub) {
+            sub = await reg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: appServerKey
+            });
+        }
+
+        if (sub) {
+            const saveRes = await fetch('/api/push_subscribe.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ action: 'subscribe', subscription: sub.toJSON ? sub.toJSON() : sub })
+            });
+            const saveData = await saveRes.json();
+            if (saveData && saveData.status === 'success') {
+                const activeBar = document.getElementById('webPushActiveBar');
+                if (activeBar) activeBar.style.display = 'flex';
+                if (!silent) showTopNotification(saveData.message || "🔔 Background Alarm Alerts enabled on this device!", true);
+                return true;
+            }
+        }
+    } catch (e) {
+        console.error('VAPID push registration error:', e);
+        if (!silent) showTopNotification("⚠️ Alarm push setup failed: " + (e.message || 'Check browser notification settings'), false);
+    }
+    return false;
+}
+
+async function initPushNotificationBanner() {
+    if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
 
     const banner = document.getElementById('webPushPromptBanner');
-    if (!banner) return;
+    const activeBar = document.getElementById('webPushActiveBar');
 
-    const dismissedToday = localStorage.getItem('tds_push_dismissed_' + getTodayStorageKey());
-    if (Notification.permission === 'granted' || Notification.permission === 'denied' || dismissedToday) {
-        banner.style.display = 'none';
+    if (Notification.permission === 'granted') {
+        if (banner) banner.style.display = 'none';
+        if (activeBar) activeBar.style.display = 'flex';
+        // Silently ensure valid VAPID subscription is saved on server!
+        registerVapidPushSubscription(true);
         return;
     }
 
-    banner.style.display = 'flex';
+    const dismissedToday = localStorage.getItem('tds_push_dismissed_' + getTodayStorageKey());
+    if (Notification.permission === 'denied' || dismissedToday) {
+        if (banner) banner.style.display = 'none';
+        return;
+    }
+
+    if (banner) banner.style.display = 'flex';
 }
 
 async function enablePushNotifications() {
     const banner = document.getElementById('webPushPromptBanner');
+    const btn = document.getElementById('btnEnablePushAlerts');
+    if (btn) { btn.disabled = true; btn.textContent = 'Activating...'; }
     try {
         const perm = await Notification.requestPermission();
         if (perm === 'granted') {
             if (banner) banner.style.display = 'none';
-            showTopNotification("🔔 Reminders active! You will now receive clocking alerts on this device.", true);
-
-            const reg = await navigator.serviceWorker.ready;
-            if (reg.pushManager) {
-                let sub = await reg.pushManager.getSubscription();
-                if (!sub) {
-                    try {
-                        sub = await reg.pushManager.subscribe({
-                            userVisibleOnly: true,
-                            applicationServerKey: null
-                        });
-                    } catch (_) {}
-                }
-                if (sub) {
-                    await fetch('/api/push_subscribe.php', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ action: 'subscribe', subscription: sub })
-                    });
-                }
-            }
+            await registerVapidPushSubscription(false);
         } else {
             if (banner) banner.style.display = 'none';
+            showTopNotification("⚠️ Notification permission was blocked. Enable notifications in your browser/phone settings to receive background alarms.", false);
         }
     } catch (e) {
         if (banner) banner.style.display = 'none';
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔔 Turn On Alarm Alerts'; }
+    }
+}
+
+async function sendTestBackgroundAlarm() {
+    try {
+        // Ensure device is subscribed first
+        await registerVapidPushSubscription(true);
+        const type = (USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut) ? 'clock_out' : 'clock_in';
+        const res = await fetch('/api/push_subscribe.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ action: 'test_self', type: type })
+        });
+        const data = await res.json();
+        showTopNotification(data.message || 'Test alarm triggered!', data.status === 'success');
+    } catch (e) {
+        showTopNotification('❌ Could not send test alarm push.', false);
     }
 }
 
@@ -4047,11 +4241,37 @@ function dismissPushPrompt() {
     localStorage.setItem('tds_push_dismissed_' + getTodayStorageKey(), '1');
 }
 
-// Start reminder monitor on dashboard load
+// Listen for real-time messages from Service Worker (push arrived, snooze clicked, or notification tapped)
+if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', function(event) {
+        const msg = event.data || {};
+        if (msg.type === 'ATTENDANCE_ALARM_PUSH' && msg.payload) {
+            showAttendanceReminderModal(msg.payload.type || 'clock_in', msg.payload.slot || 'push', false);
+        } else if (msg.type === 'ATTENDANCE_ALARM_SNOOZE') {
+            snoozeAttendanceReminder(msg.minutes || 10);
+        } else if (msg.type === 'ATTENDANCE_ALARM_FOCUS_CLOCK') {
+            handleReminderPunchAction();
+        }
+    });
+}
+
+// Start alarm monitor on dashboard load
 document.addEventListener('DOMContentLoaded', function() {
     checkAttendanceReminders();
-    setInterval(checkAttendanceReminders, 25000);
+    setInterval(checkAttendanceReminders, 20000);
     initPushNotificationBanner();
+
+    // If user tapped a background push alarm notification to open the app, focus clocking card immediately
+    const urlParams = new URLSearchParams(window.location.search);
+    const alarmAction = urlParams.get('alarm_action');
+    if (alarmAction === 'clock_in' || alarmAction === 'clock_out') {
+        setTimeout(() => {
+            if ((alarmAction === 'clock_in' && !USER_ATTENDANCE_STATE.clockedIn) ||
+                (alarmAction === 'clock_out' && USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut)) {
+                handleReminderPunchAction();
+            }
+        }, 600);
+    }
 });
 </script>
 

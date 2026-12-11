@@ -5,6 +5,7 @@
  * Supports USB card readers, Android Web NFC, and kiosk terminals.
  */
 include(__DIR__ . "/includes/config.php");
+require_once(__DIR__ . "/lib/HrmisIntegration.php");
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -129,7 +130,9 @@ if (!$record) {
     $stmt2 = $conn->prepare("INSERT INTO attendance (staff_id, clock_in, status, source, lat_in, lng_in, is_geofenced, branch_in, work_mode) VALUES (?, ?, 'in', 'card', ?, ?, ?, ?, 'office')");
     $stmt2->bind_param("ssddis", $staff_id, $current_time, $lat, $lng, $is_geofenced, $branch_name);
     $stmt2->execute();
+    $newAttId = (int)$stmt2->insert_id;
     $stmt2->close();
+    hrmis_emit_attendance_event($conn, 'attendance.clock_in', $staff_id, $newAttId);
 
     // Log in audit trail
     try {
@@ -167,6 +170,7 @@ if (!$record) {
     $stmt3->bind_param("sdddssi", $current_time, $total_hours, $lat, $lng, $branch_name, $final_mode, $record['id']);
     $stmt3->execute();
     $stmt3->close();
+    hrmis_emit_attendance_event($conn, 'attendance.clock_out', $staff_id, (int)$record['id']);
 
     // Log in audit trail
     try {

@@ -6,6 +6,8 @@
 (function (global) {
   let audioCtx = null;
   let isUnlocked = false;
+  let alarmLoopTimer = null;
+  let alarmAutoStopTimer = null;
 
   function getAudioContext() {
     if (!audioCtx) {
@@ -279,10 +281,101 @@
       // Voice prompt after chimes finish
       setTimeout(() => {
         const speechText = (type === 'clock_out')
-          ? "Attention, it is close of work! Please remember to clock out."
+          ? "Attention, it is close of work! You have not clocked out today. Please clock out now."
           : "Attention, you have not clocked in today! Please verify your attendance now.";
         speakConfirmation(speechText);
-      }, 550);
+      }, 650);
+    },
+
+    /**
+     * Play one urgent phone-alarm ring burst (loud dual-tone digital alarm pulse)
+     */
+    playAlarmBurst() {
+      unlock();
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.95, now);
+      master.connect(ctx.destination);
+
+      // Classic urgent digital alarm pattern: 3 rapid double-beeps (A5 -> E6)
+      const pattern = [
+        { f: 987.77, time: 0.00, dur: 0.14 },
+        { f: 1318.51, time: 0.15, dur: 0.14 },
+        { f: 987.77, time: 0.34, dur: 0.14 },
+        { f: 1318.51, time: 0.49, dur: 0.14 },
+        { f: 987.77, time: 0.68, dur: 0.16 },
+        { f: 1479.98, time: 0.85, dur: 0.28 }
+      ];
+
+      pattern.forEach((p) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(p.f, now + p.time);
+
+        gain.gain.setValueAtTime(0.001, now + p.time);
+        gain.gain.linearRampToValueAtTime(0.45, now + p.time + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + p.time + p.dur);
+
+        osc.connect(gain);
+        gain.connect(master);
+        osc.start(now + p.time);
+        osc.stop(now + p.time + p.dur);
+      });
+    },
+
+    /**
+     * Continuous Repeating Alarm Loop (rings & vibrates every 4.5s until stopped or 60s max)
+     */
+    startAlarmLoop(type = 'clock_in') {
+      this.stopAlarmLoop();
+
+      let ringCount = 0;
+      const triggerRing = () => {
+        ringCount++;
+        try { this.playAlarmBurst(); } catch (_) {}
+        if ('vibrate' in navigator) {
+          try { navigator.vibrate([450, 150, 450, 150, 700]); } catch (_) {}
+        }
+        // Speak clear voice reminder on ring #1 and every 2nd ring
+        if (ringCount === 1 || ringCount % 2 === 1) {
+          setTimeout(() => {
+            if (!alarmLoopTimer && ringCount > 1) return;
+            const speechText = (type === 'clock_out')
+              ? "Attendance alarm! You have not clocked out for today. Please clock out now."
+              : "Attendance alarm! You have not clocked in for today. Please clock in now.";
+            speakConfirmation(speechText);
+          }, 1150);
+        }
+      };
+
+      triggerRing();
+      alarmLoopTimer = setInterval(triggerRing, 4800);
+      // Auto-silence after 60 seconds so it never drains battery forever
+      alarmAutoStopTimer = setTimeout(() => this.stopAlarmLoop(), 60000);
+    },
+
+    /**
+     * Immediately silence alarm loop, speech, and vibration
+     */
+    stopAlarmLoop() {
+      if (alarmLoopTimer) {
+        clearInterval(alarmLoopTimer);
+        alarmLoopTimer = null;
+      }
+      if (alarmAutoStopTimer) {
+        clearTimeout(alarmAutoStopTimer);
+        alarmAutoStopTimer = null;
+      }
+      try {
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      } catch (_) {}
+      try {
+        if ('vibrate' in navigator) navigator.vibrate(0);
+      } catch (_) {}
     }
   };
 

@@ -10,6 +10,7 @@
  */
 
 include(__DIR__ . "/includes/config.php");
+require_once(__DIR__ . "/lib/HrmisIntegration.php");
 
 header('Content-Type: application/json');
 
@@ -168,7 +169,9 @@ if ($action === 'push_device_logs') {
             $stmt = $conn->prepare("INSERT INTO attendance (staff_id, clock_in, status, source) VALUES (?, ?, 'in', 'device')");
             $stmt->bind_param("ss", $staff_id, $timestamp);
             if ($stmt->execute()) {
+                $newAttId = (int)$stmt->insert_id;
                 $inserted++;
+                hrmis_emit_attendance_event($conn, 'attendance.clock_in', $staff_id, $newAttId, ['device_name' => $device_name]);
             } else {
                 $skipped++;
             }
@@ -190,6 +193,7 @@ if ($action === 'push_device_logs') {
                 $stmt->bind_param("sdi", $timestamp, $total_hours, $open['id']);
                 if ($stmt->execute()) {
                     $inserted++;
+                    hrmis_emit_attendance_event($conn, 'attendance.clock_out', $staff_id, (int)$open['id'], ['device_name' => $device_name]);
                 } else {
                     $skipped++;
                 }
@@ -199,7 +203,9 @@ if ($action === 'push_device_logs') {
                 $stmt = $conn->prepare("INSERT INTO attendance (staff_id, clock_in, clock_out, status, total_hours, source) VALUES (?, ?, ?, 'out', 0, 'device')");
                 $stmt->bind_param("sss", $staff_id, $timestamp, $timestamp);
                 if ($stmt->execute()) {
+                    $newAttId = (int)$stmt->insert_id;
                     $inserted++;
+                    hrmis_emit_attendance_event($conn, 'attendance.clock_out', $staff_id, $newAttId, ['device_name' => $device_name]);
                 } else {
                     $skipped++;
                 }

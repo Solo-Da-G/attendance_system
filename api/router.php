@@ -22,6 +22,13 @@ if (strpos($page, 'api/') === 0) {
     $page = substr($page, 4);
 }
 
+// Route Open HRMIS REST API v1 paths (/api/v1/... or /v1/...)
+if ($page === 'v1' || strpos($page, 'v1/') === 0) {
+    $_GET['endpoint'] = $page === 'v1' ? 'health' : substr($page, 3);
+    include __DIR__ . '/hrmis_api.php';
+    exit;
+}
+
 // Default to login page
 if ($page === '' || $page === 'index') {
     $page = 'index';

@@ -1,5 +1,7 @@
 <?php
 include(__DIR__ . "/includes/config.php");
+require_once(__DIR__ . "/lib/HrmisIntegration.php");
+require_once(__DIR__ . "/lib/WebPush.php");
 
 if (!isset($_SESSION['admin_id'])) {
     header("Location: index.php");
@@ -103,6 +105,55 @@ if ($b_res) {
         $all_system_branches[] = $br['branch_name'];
     }
 }
+
+/* ENSURE HRMIS & PUSH SCHEMA + LOAD DATA FOR SETTINGS HUB */
+hrmis_ensure_schema($conn);
+$hrmis_api_enabled     = get_system_setting($conn, 'hrmis_api_enabled', '1') === '1';
+$hrmis_webhook_enabled = get_system_setting($conn, 'hrmis_webhook_enabled', '0') === '1';
+$hrmis_webhook_url     = get_system_setting($conn, 'hrmis_webhook_url', '');
+$hrmis_webhook_secret  = get_system_setting($conn, 'hrmis_webhook_secret', '');
+$hrmis_company_code    = get_system_setting($conn, 'hrmis_company_code', '');
+$hrmis_work_start      = get_system_setting($conn, 'hrmis_work_start_time', '08:00');
+$hrmis_grace_mins      = get_system_setting($conn, 'hrmis_grace_minutes', '15');
+$hrmis_std_hours       = get_system_setting($conn, 'hrmis_standard_hours', '8');
+$hrmis_base_url        = hrmis_get_base_url();
+
+$api_keys_list = [];
+$ak_res = $conn->query("SELECT id, label, key_prefix, scopes, allowed_ips, is_active, last_used_at, last_used_ip, request_count, created_by, created_at FROM `api_keys` ORDER BY id DESC");
+if ($ak_res) {
+    while ($row = $ak_res->fetch_assoc()) $api_keys_list[] = $row;
+}
+
+$webhook_logs = [];
+$wl_res = $conn->query("SELECT id, event_type, staff_id, target_url, http_status, response_body, status, attempts, duration_ms, created_at FROM `hrmis_webhook_logs` ORDER BY id DESC LIMIT 15");
+if ($wl_res) {
+    while ($row = $wl_res->fetch_assoc()) $webhook_logs[] = $row;
+}
+
+// Background Alarm Push Notification settings & stats
+$vapid_ready = false;
+try {
+    $vk = TDSWebPush::getVapidKeys($conn);
+    $vapid_ready = !empty($vk['public_key']);
+} catch (Throwable $t) {}
+
+$push_device_count = 0;
+$push_staff_count  = 0;
+if (db_has_table($conn, 'push_subscriptions')) {
+    $ps_res = $conn->query("SELECT COUNT(*) AS devices, COUNT(DISTINCT staff_id) AS users FROM `push_subscriptions`");
+    if ($ps_res && $ps_row = $ps_res->fetch_assoc()) {
+        $push_device_count = (int)($ps_row['devices'] ?? 0);
+        $push_staff_count  = (int)($ps_row['users'] ?? 0);
+    }
+}
+
+$rem_enabled_cfg       = get_system_setting($conn, 'reminder_enabled', '1') === '1';
+$rem_weekdays_cfg      = get_system_setting($conn, 'reminder_weekdays_only', '1') === '1';
+$rem_email_fb_cfg      = get_system_setting($conn, 'reminder_email_fallback', '1') === '1';
+$rem_clock_in_cfg      = get_system_setting($conn, 'reminder_clock_in_times', '08:00,08:15,08:30');
+$rem_clock_out_cfg     = get_system_setting($conn, 'reminder_clock_out_times', '17:05,17:15,17:30');
+$cron_secret_val       = defined('API_SECRET') ? API_SECRET : 'tds_cron_secret_2026';
+$cron_trigger_url      = $hrmis_base_url . '/api/cron_attendance_reminders.php?key=' . urlencode($cron_secret_val);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -296,6 +347,8 @@ if ($b_res) {
                         <span>👥</span> Staff Directory (.csv)
                     </a>
                 </div>
+            </div>
+
             <!-- ── SECTION 3: WORK FROM HOME (WFH) SCHEDULE & REMOTE POLICY ── -->
             <div class="backup-box" style="background: rgba(14, 165, 233, 0.08); border: 1.5px solid rgba(14, 165, 233, 0.35);">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
@@ -379,6 +432,289 @@ if ($b_res) {
 
         <div class="back-link" style="margin-top:20px; text-align:center;">
             <a href="dashboard.php" style="color:var(--primary); text-decoration:none; font-weight:500;">← Back to Dashboard</a>
+        </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- 🔗 SECTION 4: HRMIS & EXTERNAL OPEN API INTEGRATION HUB           -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div id="hrmisHubSection" class="settings-box" style="max-width:800px; margin: 30px auto; background:var(--surface); padding:30px; border-radius:var(--radius-lg); box-shadow:var(--shadow);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+            <h3 style="margin:0; font-size:20px; font-weight:800; color:var(--text); display:flex; align-items:center; gap:8px;">
+                <span>🔗</span> HRMIS &amp; External Open API Hub
+            </h3>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <span id="hrmisApiPill" style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:99px; background:<?php echo $hrmis_api_enabled ? '#d1fae5' : '#fee2e2'; ?>; color:<?php echo $hrmis_api_enabled ? '#065f46' : '#991b1b'; ?>;">
+                    <?php echo $hrmis_api_enabled ? '✅ REST API v1 Live' : '🚫 REST API Disabled'; ?>
+                </span>
+                <span id="hrmisWhPill" style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:99px; background:<?php echo $hrmis_webhook_enabled ? '#dbeafe' : '#f1f5f9'; ?>; color:<?php echo $hrmis_webhook_enabled ? '#1e40af' : '#64748b'; ?>;">
+                    <?php echo $hrmis_webhook_enabled ? '⚡ Webhooks Active' : '⏸️ Webhooks Off'; ?>
+                </span>
+            </div>
+        </div>
+        <p style="font-size:13.5px; color:#475569; margin:0 0 18px; line-height:1.5;">
+            Connect this Attendance System directly to any modern <strong>HRMIS, ERP, or Payroll platform</strong> (e.g. Odoo, BambooHR, SeamlessHR, Workday, or custom company HRMIS). Staff continue using our superior <strong>AI Face, Fingerprint, RFID E-Card, Geofence &amp; ZKTeco clocking</strong> while attendance synchronizes automatically into the HRMIS.
+        </p>
+
+        <div id="hrmisToast" style="display:none; padding:10px 14px; border-radius:10px; font-size:13px; font-weight:700; margin-bottom:16px;"></div>
+
+        <!-- A. API & Payroll Rules + Webhook Settings -->
+        <div class="backup-box" style="margin-top:0; background:rgba(37, 99, 235, 0.06); border:1.5px solid rgba(37, 99, 235, 0.25);">
+            <h4 style="margin:0 0 12px; color:#1d4ed8; font-size:15px;">1. API Access, Payroll Rules &amp; Real-Time HRMIS Webhooks</h4>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:14px;">
+                <label style="display:flex; align-items:center; gap:8px; background:#fff; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; cursor:pointer; font-size:13px; font-weight:700;">
+                    <input type="checkbox" id="hrmisApiEnabled" <?php echo $hrmis_api_enabled ? 'checked' : ''; ?> style="width:17px; height:17px; accent-color:#2563eb;">
+                    <span>Enable External REST API (Pull)</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:8px; background:#fff; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; cursor:pointer; font-size:13px; font-weight:700;">
+                    <input type="checkbox" id="hrmisWebhookEnabled" <?php echo $hrmis_webhook_enabled ? 'checked' : ''; ?> style="width:17px; height:17px; accent-color:#2563eb;">
+                    <span>Enable Real-Time Webhooks (Push)</span>
+                </label>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; margin-bottom:14px;">
+                <div>
+                    <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Company Code (Optional)</label>
+                    <input type="text" id="hrmisCompanyCode" value="<?php echo htmlspecialchars($hrmis_company_code); ?>" placeholder="e.g. TDS-NG-01" style="width:100%; padding:9px 10px; border-radius:8px; border:1px solid #cbd5e1; font-size:13px;">
+                </div>
+                <div>
+                    <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Work Resumption Time</label>
+                    <input type="time" id="hrmisWorkStart" value="<?php echo htmlspecialchars($hrmis_work_start); ?>" style="width:100%; padding:9px 10px; border-radius:8px; border:1px solid #cbd5e1; font-size:13px;">
+                </div>
+                <div>
+                    <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Late Grace (Mins)</label>
+                    <input type="number" id="hrmisGraceMins" min="0" max="180" value="<?php echo htmlspecialchars($hrmis_grace_mins); ?>" style="width:100%; padding:9px 10px; border-radius:8px; border:1px solid #cbd5e1; font-size:13px;">
+                </div>
+                <div>
+                    <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Standard Daily Hours</label>
+                    <input type="number" id="hrmisStdHours" min="1" max="24" step="0.5" value="<?php echo htmlspecialchars($hrmis_std_hours); ?>" style="width:100%; padding:9px 10px; border-radius:8px; border:1px solid #cbd5e1; font-size:13px;">
+                </div>
+            </div>
+
+            <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">HRMIS Webhook Receiver URL (receives instant JSON on every Clock-In / Clock-Out)</label>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+                <input type="url" id="hrmisWebhookUrl" value="<?php echo htmlspecialchars($hrmis_webhook_url); ?>" placeholder="https://hrmis.yourcompany.com/api/webhooks/attendance" style="flex:1; min-width:240px; padding:10px 12px; border-radius:8px; border:1px solid #cbd5e1; font-size:13px;">
+                <button type="button" onclick="sendTestHrmisWebhook()" class="backup-btn" style="background:linear-gradient(135deg,#0ea5e9,#0284c7); border:none; cursor:pointer;">🧪 Send Test Event</button>
+            </div>
+
+            <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Webhook HMAC-SHA256 Signing Secret (header: <code>X-TDS-Signature</code>)</label>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+                <input type="text" id="hrmisWebhookSecret" value="<?php echo htmlspecialchars($hrmis_webhook_secret); ?>" readonly style="flex:1; min-width:220px; padding:9px 12px; border-radius:8px; border:1px solid #cbd5e1; background:#f8fafc; font-family:monospace; font-size:12.5px;">
+                <button type="button" onclick="copyTextValue(document.getElementById('hrmisWebhookSecret').value, 'Webhook secret copied!')" class="backup-btn" style="background:#334155; border:none; cursor:pointer;">📋 Copy</button>
+                <button type="button" onclick="rotateHrmisWebhookSecret()" class="backup-btn" style="background:#f59e0b; border:none; cursor:pointer;">🔄 Rotate</button>
+            </div>
+
+            <button type="button" onclick="saveHrmisSettings()" class="backup-btn" style="background:linear-gradient(135deg,#2563eb,#1d4ed8); border:none; cursor:pointer;">💾 Save HRMIS Integration Settings</button>
+        </div>
+
+        <!-- B. API Keys Manager -->
+        <div class="backup-box" style="background:rgba(16, 185, 129, 0.06); border:1.5px solid rgba(16, 185, 129, 0.28);">
+            <h4 style="margin:0 0 10px; color:#047857; font-size:15px;">2. HRMIS API Keys (Generate &amp; Manage Access Tokens)</h4>
+            <p style="font-size:12.5px; color:#475569; margin:0 0 12px;">Create a dedicated API key for each HRMIS or Payroll app. Keys are hashed with SHA-256 and shown only once upon creation.</p>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-bottom:10px;">
+                <input type="text" id="newApiKeyLabel" placeholder="Integration name (e.g. Odoo HRMIS Production)" style="padding:10px 12px; border-radius:8px; border:1px solid #cbd5e1; font-size:13px;">
+                <input type="text" id="newApiKeyIps" placeholder="Allowed IPs (optional, comma-separated)" style="padding:10px 12px; border-radius:8px; border:1px solid #cbd5e1; font-size:13px;">
+            </div>
+
+            <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:12px; font-size:12.5px; font-weight:600; color:#334155;">
+                <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" class="api-scope-cb" value="attendance:read" checked> attendance:read</label>
+                <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" class="api-scope-cb" value="summary:read" checked> summary:read (Payroll)</label>
+                <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" class="api-scope-cb" value="staff:read" checked> staff:read</label>
+                <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" class="api-scope-cb" value="staff:write"> staff:write (2-Way Sync)</label>
+            </div>
+
+            <button type="button" onclick="createHrmisApiKey()" class="backup-btn" style="background:linear-gradient(135deg,#10b981,#059669); border:none; cursor:pointer;">🔑 Generate New API Key</button>
+
+            <!-- Newly generated key display (shown once) -->
+            <div id="newApiKeyBanner" style="display:none; margin-top:14px; background:#ecfdf5; border:2px solid #10b981; border-radius:10px; padding:14px;">
+                <div style="font-size:13px; font-weight:800; color:#065f46; margin-bottom:6px;">✅ Copy Your New API Key Now (It Will Not Be Shown Again!)</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                    <code id="newApiKeyValue" style="flex:1; background:#fff; padding:9px 12px; border-radius:6px; border:1px solid #a7f3d0; font-size:13px; word-break:break-all; color:#0f172a;"></code>
+                    <button type="button" onclick="copyTextValue(document.getElementById('newApiKeyValue').textContent, 'API Key copied to clipboard!')" class="backup-btn" style="background:#047857; border:none; cursor:pointer;">📋 Copy Key</button>
+                </div>
+            </div>
+
+            <!-- Existing keys list -->
+            <div style="margin-top:16px; overflow-x:auto;">
+                <?php if (empty($api_keys_list)): ?>
+                    <div style="font-size:13px; color:#64748b; background:#fff; padding:14px; border-radius:10px; border:1px dashed #cbd5e1; text-align:center;">
+                        No API keys generated yet. Click <strong>"Generate New API Key"</strong> above to connect an HRMIS.
+                    </div>
+                <?php else: ?>
+                    <table style="width:100%; border-collapse:collapse; font-size:12.5px; background:#fff; border-radius:10px; overflow:hidden; border:1px solid #e2e8f0;">
+                        <thead>
+                            <tr style="background:#f8fafc; text-align:left; color:#475569;">
+                                <th style="padding:9px 10px;">Integration</th>
+                                <th style="padding:9px 10px;">Key Prefix</th>
+                                <th style="padding:9px 10px;">Scopes</th>
+                                <th style="padding:9px 10px;">Calls</th>
+                                <th style="padding:9px 10px;">Status</th>
+                                <th style="padding:9px 10px;">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($api_keys_list as $ak): ?>
+                            <tr style="border-top:1px solid #f1f5f9;">
+                                <td style="padding:9px 10px; font-weight:700; color:#0f172a;">
+                                    <?php echo htmlspecialchars($ak['label']); ?>
+                                    <?php if (!empty($ak['last_used_at'])): ?>
+                                        <div style="font-size:11px; font-weight:500; color:#64748b;">Last used: <?php echo htmlspecialchars($ak['last_used_at']); ?></div>
+                                    <?php endif; ?>
+                                </td>
+                                <td style="padding:9px 10px;"><code><?php echo htmlspecialchars($ak['key_prefix']); ?></code></td>
+                                <td style="padding:9px 10px; color:#475569;"><?php echo htmlspecialchars($ak['scopes']); ?></td>
+                                <td style="padding:9px 10px; font-weight:700;"><?php echo (int)$ak['request_count']; ?></td>
+                                <td style="padding:9px 10px;">
+                                    <span style="padding:3px 8px; border-radius:99px; font-size:11px; font-weight:700; background:<?php echo $ak['is_active'] ? '#d1fae5' : '#fee2e2'; ?>; color:<?php echo $ak['is_active'] ? '#065f46' : '#991b1b'; ?>;">
+                                        <?php echo $ak['is_active'] ? 'Active' : 'Disabled'; ?>
+                                    </span>
+                                </td>
+                                <td style="padding:9px 10px; white-space:nowrap;">
+                                    <button type="button" onclick="toggleHrmisApiKey(<?php echo (int)$ak['id']; ?>)" style="padding:4px 8px; border-radius:6px; border:1px solid #cbd5e1; background:#fff; cursor:pointer; font-size:11.5px; font-weight:700;">
+                                        <?php echo $ak['is_active'] ? 'Pause' : 'Enable'; ?>
+                                    </button>
+                                    <button type="button" onclick="deleteHrmisApiKey(<?php echo (int)$ak['id']; ?>)" style="padding:4px 8px; border-radius:6px; border:1px solid #fecaca; background:#fef2f2; color:#dc2626; cursor:pointer; font-size:11.5px; font-weight:700;">Revoke</button>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <!-- C. Developer Quick-Start Endpoints -->
+        <div class="backup-box" style="background:#0f172a; color:#e2e8f0; border:1.5px solid #1e293b;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <h4 style="margin:0; color:#38bdf8; font-size:15px;">3. HRMIS Developer Endpoints (Copy &amp; Plug Into Any HRMIS)</h4>
+                <button type="button" onclick="copyTextValue('<?php echo htmlspecialchars($hrmis_base_url); ?>/api/v1', 'Base API URL copied!')" style="background:#1e293b; color:#e2e8f0; border:1px solid #334155; padding:5px 10px; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer;">📋 Copy Base URL</button>
+            </div>
+            <div style="font-size:12px; color:#94a3b8; margin-bottom:10px;">
+                Auth Header: <code style="color:#facc15;">Authorization: Bearer &lt;YOUR_API_KEY&gt;</code> &nbsp;or&nbsp; <code style="color:#facc15;">X-API-Key: &lt;YOUR_API_KEY&gt;</code>
+            </div>
+            <div style="display:grid; gap:7px; font-family:monospace; font-size:12px;">
+                <div><span style="color:#4ade80; font-weight:700;">GET</span>  <code><?php echo htmlspecialchars($hrmis_base_url); ?>/api/v1/health</code> <span style="color:#94a3b8;">— Verify key &amp; connection</span></div>
+                <div><span style="color:#4ade80; font-weight:700;">GET</span>  <code><?php echo htmlspecialchars($hrmis_base_url); ?>/api/v1/attendance?from=2026-12-01&amp;to=2026-12-31</code> <span style="color:#94a3b8;">— Clock-in/out logs (supports <code>updated_since</code>, <code>staff_id</code>, <code>branch</code>, <code>email</code>)</span></div>
+                <div><span style="color:#4ade80; font-weight:700;">GET</span>  <code><?php echo htmlspecialchars($hrmis_base_url); ?>/api/v1/attendance/summary?month=<?php echo date('Y-m'); ?></code> <span style="color:#94a3b8;">— Payroll-ready hours, overtime &amp; late minutes</span></div>
+                <div><span style="color:#4ade80; font-weight:700;">GET</span>  <code><?php echo htmlspecialchars($hrmis_base_url); ?>/api/v1/live-status</code> <span style="color:#94a3b8;">— Who is clocked in / absent right now</span></div>
+                <div><span style="color:#4ade80; font-weight:700;">GET</span>  <code><?php echo htmlspecialchars($hrmis_base_url); ?>/api/v1/staff</code> <span style="color:#94a3b8;">— Staff directory &amp; HRMIS ID mapping</span></div>
+                <div><span style="color:#38bdf8; font-weight:700;">POST</span> <code><?php echo htmlspecialchars($hrmis_base_url); ?>/api/v1/staff/sync</code> <span style="color:#94a3b8;">— Two-way employee upsert from HRMIS</span></div>
+            </div>
+        </div>
+
+        <!-- D. Recent Webhook Delivery Logs -->
+        <div class="backup-box" style="background:#f8fafc; border:1px solid #e2e8f0;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <h4 style="margin:0; color:#334155; font-size:14.5px;">4. Recent Webhook Delivery Logs</h4>
+                <?php if (!empty($webhook_logs)): ?>
+                <button type="button" onclick="clearWebhookLogs()" style="background:#fff; color:#64748b; border:1px solid #cbd5e1; padding:4px 10px; border-radius:6px; font-size:11.5px; font-weight:700; cursor:pointer;">🗑️ Clear Logs</button>
+                <?php endif; ?>
+            </div>
+            <?php if (empty($webhook_logs)): ?>
+                <div style="font-size:12.5px; color:#64748b; text-align:center; padding:12px;">No webhook events delivered yet. Enter your HRMIS Webhook URL above and click <strong>Send Test Event</strong>.</div>
+            <?php else: ?>
+                <div style="overflow-x:auto;">
+                    <table style="width:100%; border-collapse:collapse; font-size:12px; background:#fff; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden;">
+                        <thead>
+                            <tr style="background:#f1f5f9; text-align:left; color:#475569;">
+                                <th style="padding:7px 9px;">Event</th>
+                                <th style="padding:7px 9px;">Staff</th>
+                                <th style="padding:7px 9px;">Result</th>
+                                <th style="padding:7px 9px;">Time</th>
+                                <th style="padding:7px 9px;">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($webhook_logs as $wl): ?>
+                            <tr style="border-top:1px solid #f1f5f9;">
+                                <td style="padding:7px 9px;"><code><?php echo htmlspecialchars($wl['event_type']); ?></code></td>
+                                <td style="padding:7px 9px;"><?php echo htmlspecialchars($wl['staff_id'] ?? '—'); ?></td>
+                                <td style="padding:7px 9px;">
+                                    <span style="padding:2px 7px; border-radius:99px; font-weight:700; font-size:11px; background:<?php echo $wl['status'] === 'success' ? '#d1fae5' : '#fee2e2'; ?>; color:<?php echo $wl['status'] === 'success' ? '#065f46' : '#991b1b'; ?>;">
+                                        HTTP <?php echo (int)$wl['http_status']; ?> (<?php echo (int)$wl['duration_ms']; ?>ms)
+                                    </span>
+                                </td>
+                                <td style="padding:7px 9px; color:#64748b;"><?php echo htmlspecialchars($wl['created_at']); ?></td>
+                                <td style="padding:7px 9px;">
+                                    <button type="button" onclick="retryHrmisWebhook(<?php echo (int)$wl['id']; ?>)" style="padding:3px 8px; border-radius:6px; border:1px solid #cbd5e1; background:#fff; cursor:pointer; font-size:11px; font-weight:700;">↻ Retry</button>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- 🚨 SECTION 5: BACKGROUND ATTENDANCE ALARM NOTIFICATIONS           -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div id="alarmSettingsSection" class="settings-box" style="max-width:800px; margin: 30px auto; background:var(--surface); padding:30px; border-radius:var(--radius-lg); box-shadow:var(--shadow);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+            <h3 style="margin:0; font-size:20px; font-weight:800; color:var(--text); display:flex; align-items:center; gap:8px;">
+                <span>🚨</span> Background Attendance Alarm Notifications
+            </h3>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <span style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:99px; background:<?php echo $vapid_ready ? '#d1fae5' : '#fee2e2'; ?>; color:<?php echo $vapid_ready ? '#065f46' : '#991b1b'; ?>;">
+                    <?php echo $vapid_ready ? '🔐 VAPID Web Push Ready' : '⚠️ VAPID Error'; ?>
+                </span>
+                <span style="font-size:11px; font-weight:700; padding:4px 10px; border-radius:99px; background:#e0f2fe; color:#0369a1;">
+                    📱 <?php echo $push_device_count; ?> Device(s) &bull; <?php echo $push_staff_count; ?> User(s)
+                </span>
+            </div>
+        </div>
+        <p style="font-size:13.5px; color:#475569; margin:0 0 16px; line-height:1.5;">
+            Sends real <strong>alarm-style background push alerts</strong> (with vibration, persistent lockscreen popup &amp; repeating in-app siren) to staff who have not clocked in or clocked out — <strong>even when the app is completely closed</strong>.
+        </p>
+
+        <div id="alarmSettingsToast" style="display:none; padding:10px 14px; border-radius:10px; font-size:13px; font-weight:700; margin-bottom:14px;"></div>
+
+        <div class="backup-box" style="margin-top:0; background:rgba(239, 68, 68, 0.05); border:1.5px solid rgba(239, 68, 68, 0.25);">
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:10px; margin-bottom:14px;">
+                <label style="display:flex; align-items:center; gap:8px; background:#fff; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; cursor:pointer; font-size:13px; font-weight:700;">
+                    <input type="checkbox" id="remEnabledCfg" <?php echo $rem_enabled_cfg ? 'checked' : ''; ?> style="width:17px; height:17px; accent-color:#dc2626;">
+                    <span>Enable Attendance Alarms</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:8px; background:#fff; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; cursor:pointer; font-size:13px; font-weight:700;">
+                    <input type="checkbox" id="remWeekdaysCfg" <?php echo $rem_weekdays_cfg ? 'checked' : ''; ?> style="width:17px; height:17px; accent-color:#dc2626;">
+                    <span>Weekdays Only (Mon–Fri)</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:8px; background:#fff; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; cursor:pointer; font-size:13px; font-weight:700;">
+                    <input type="checkbox" id="remEmailFbCfg" <?php echo $rem_email_fb_cfg ? 'checked' : ''; ?> style="width:17px; height:17px; accent-color:#dc2626;">
+                    <span>Brevo Email Fallback</span>
+                </label>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:12px; margin-bottom:14px;">
+                <div>
+                    <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Morning Clock-In Alarm Times (24h HH:MM, comma-separated)</label>
+                    <input type="text" id="remClockInTimes" value="<?php echo htmlspecialchars($rem_clock_in_cfg); ?>" placeholder="08:00,08:15,08:30" style="width:100%; padding:10px 12px; border-radius:8px; border:1px solid #cbd5e1; font-family:monospace; font-size:13px;">
+                </div>
+                <div>
+                    <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Evening Clock-Out Alarm Times (24h HH:MM, comma-separated)</label>
+                    <input type="text" id="remClockOutTimes" value="<?php echo htmlspecialchars($rem_clock_out_cfg); ?>" placeholder="17:05,17:15,17:30" style="width:100%; padding:10px 12px; border-radius:8px; border:1px solid #cbd5e1; font-family:monospace; font-size:13px;">
+                </div>
+            </div>
+
+            <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+                <button type="button" onclick="saveAlarmSchedule()" class="backup-btn" style="background:linear-gradient(135deg,#dc2626,#b91c1c); border:none; cursor:pointer;">💾 Save Alarm Schedule</button>
+                <button type="button" onclick="triggerInstantAlarm('clock_in')" class="backup-btn" style="background:linear-gradient(135deg,#f59e0b,#d97706); border:none; cursor:pointer;">🚨 Ring Clock-In Alarm Now</button>
+                <button type="button" onclick="triggerInstantAlarm('clock_out')" class="backup-btn" style="background:linear-gradient(135deg,#2563eb,#1d4ed8); border:none; cursor:pointer;">🔔 Ring Clock-Out Alarm Now</button>
+            </div>
+
+            <div style="background:#fff; border:1px dashed #fca5a5; border-radius:10px; padding:12px 14px;">
+                <div style="font-size:12.5px; font-weight:800; color:#991b1b; margin-bottom:6px;">⚡ Automatic Background Trigger URL (Schedule every 5 mins on free cron-job.org)</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                    <input type="text" id="cronTriggerUrlField" value="<?php echo htmlspecialchars($cron_trigger_url); ?>" readonly style="flex:1; min-width:220px; padding:8px 10px; border-radius:8px; border:1px solid #e2e8f0; background:#f8fafc; font-family:monospace; font-size:11.5px;">
+                    <button type="button" onclick="copyTextValue(document.getElementById('cronTriggerUrlField').value, 'Cron Trigger URL copied!')" class="backup-btn" style="background:#334155; border:none; cursor:pointer; padding:8px 12px;">📋 Copy URL</button>
+                </div>
+                <div style="font-size:11.5px; color:#64748b; margin-top:6px;">
+                    Create a free 5-minute HTTP GET job at <strong>cron-job.org</strong> pointing to the URL above. Every time a scheduled alarm minute hits, the server pushes encrypted VAPID alarms straight to every unclocked staff member's phone — even when the app is closed!
+                </div>
+            </div>
         </div>
     </div>
 
@@ -522,6 +858,178 @@ function togglePassVisibility(inputId, btn) {
             btn.setAttribute('aria-label', 'Show password');
             btn.setAttribute('title', 'Show password');
         }
+    }
+}
+
+// ── HRMIS INTEGRATION HUB & ALARM SCHEDULE JS ──
+function showHubNotice(boxId, message, isOk) {
+    const box = document.getElementById(boxId);
+    if (!box) return;
+    box.style.display = 'block';
+    box.style.background = isOk ? '#ecfdf5' : '#fef2f2';
+    box.style.color = isOk ? '#065f46' : '#991b1b';
+    box.style.border = isOk ? '1px solid #6ee7b7' : '1px solid #fca5a5';
+    box.textContent = message;
+}
+
+function copyTextValue(text, msg) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showHubNotice('hrmisToast', '📋 ' + (msg || 'Copied!'), true));
+    } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showHubNotice('hrmisToast', '📋 ' + (msg || 'Copied!'), true);
+    }
+}
+
+async function hrmisPost(payload) {
+    const res = await fetch('/api/hrmis_manage.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload)
+    });
+    return res.json();
+}
+
+async function saveHrmisSettings() {
+    try {
+        const data = await hrmisPost({
+            action: 'save_settings',
+            hrmis_api_enabled: document.getElementById('hrmisApiEnabled').checked ? 1 : 0,
+            hrmis_webhook_enabled: document.getElementById('hrmisWebhookEnabled').checked ? 1 : 0,
+            hrmis_webhook_url: document.getElementById('hrmisWebhookUrl').value.trim(),
+            hrmis_company_code: document.getElementById('hrmisCompanyCode').value.trim(),
+            hrmis_work_start_time: document.getElementById('hrmisWorkStart').value || '08:00',
+            hrmis_grace_minutes: document.getElementById('hrmisGraceMins').value || '15',
+            hrmis_standard_hours: document.getElementById('hrmisStdHours').value || '8'
+        });
+        showHubNotice('hrmisToast', (data.status === 'success' ? '✅ ' : '❌ ') + data.message, data.status === 'success');
+        if (data.status === 'success') {
+            setTimeout(() => location.reload(), 900);
+        }
+    } catch (e) {
+        showHubNotice('hrmisToast', '❌ Failed to save HRMIS settings.', false);
+    }
+}
+
+async function createHrmisApiKey() {
+    const label = document.getElementById('newApiKeyLabel').value.trim();
+    if (!label) {
+        showHubNotice('hrmisToast', '⚠️ Please enter an integration name (e.g. Odoo HRMIS).', false);
+        return;
+    }
+    const scopes = Array.from(document.querySelectorAll('.api-scope-cb:checked')).map(cb => cb.value);
+    const allowedIps = document.getElementById('newApiKeyIps').value.trim();
+
+    try {
+        const data = await hrmisPost({ action: 'create_key', label, scopes, allowed_ips: allowedIps });
+        if (data.status === 'success' && data.data && data.data.api_key) {
+            document.getElementById('newApiKeyValue').textContent = data.data.api_key;
+            document.getElementById('newApiKeyBanner').style.display = 'block';
+            document.getElementById('newApiKeyLabel').value = '';
+            showHubNotice('hrmisToast', '🔑 API key created! Copy it from the green box below before refreshing.', true);
+        } else {
+            showHubNotice('hrmisToast', '❌ ' + (data.message || 'Could not create API key.'), false);
+        }
+    } catch (e) {
+        showHubNotice('hrmisToast', '❌ Network error creating API key.', false);
+    }
+}
+
+async function toggleHrmisApiKey(id) {
+    const data = await hrmisPost({ action: 'toggle_key', id });
+    if (data.status === 'success') location.reload();
+    else showHubNotice('hrmisToast', '❌ ' + data.message, false);
+}
+
+async function deleteHrmisApiKey(id) {
+    if (!confirm('Permanently revoke this API key? Any HRMIS using it will immediately lose access.')) return;
+    const data = await hrmisPost({ action: 'delete_key', id });
+    if (data.status === 'success') location.reload();
+    else showHubNotice('hrmisToast', '❌ ' + data.message, false);
+}
+
+async function rotateHrmisWebhookSecret() {
+    if (!confirm('Generate a new Webhook signing secret? You will need to update your HRMIS receiver.')) return;
+    const data = await hrmisPost({ action: 'rotate_secret' });
+    if (data.status === 'success') {
+        document.getElementById('hrmisWebhookSecret').value = data.secret;
+        showHubNotice('hrmisToast', '✅ ' + data.message, true);
+    } else {
+        showHubNotice('hrmisToast', '❌ ' + data.message, false);
+    }
+}
+
+async function sendTestHrmisWebhook() {
+    const url = document.getElementById('hrmisWebhookUrl').value.trim();
+    if (!url) {
+        showHubNotice('hrmisToast', '⚠️ Please enter a Webhook URL first.', false);
+        return;
+    }
+    showHubNotice('hrmisToast', '⏳ Sending signed test webhook...', true);
+    try {
+        const data = await hrmisPost({ action: 'test_webhook', url });
+        showHubNotice('hrmisToast', data.message || 'Done', data.status === 'success');
+        setTimeout(() => location.reload(), 1400);
+    } catch (e) {
+        showHubNotice('hrmisToast', '❌ Test webhook request failed.', false);
+    }
+}
+
+async function retryHrmisWebhook(logId) {
+    showHubNotice('hrmisToast', '⏳ Retrying webhook delivery...', true);
+    const data = await hrmisPost({ action: 'retry_webhook', log_id: logId });
+    showHubNotice('hrmisToast', data.message || 'Done', data.status === 'success');
+    setTimeout(() => location.reload(), 1200);
+}
+
+async function clearWebhookLogs() {
+    if (!confirm('Clear all webhook delivery logs?')) return;
+    const data = await hrmisPost({ action: 'clear_logs' });
+    if (data.status === 'success') location.reload();
+}
+
+async function saveAlarmSchedule() {
+    try {
+        const data = await hrmisPost({
+            action: 'save_reminder_settings',
+            reminder_enabled: document.getElementById('remEnabledCfg').checked ? 1 : 0,
+            reminder_weekdays_only: document.getElementById('remWeekdaysCfg').checked ? 1 : 0,
+            reminder_email_fallback: document.getElementById('remEmailFbCfg').checked ? 1 : 0,
+            reminder_clock_in_times: document.getElementById('remClockInTimes').value.trim(),
+            reminder_clock_out_times: document.getElementById('remClockOutTimes').value.trim()
+        });
+        if (data.status === 'success') {
+            if (data.clock_in_times) document.getElementById('remClockInTimes').value = data.clock_in_times;
+            if (data.clock_out_times) document.getElementById('remClockOutTimes').value = data.clock_out_times;
+        }
+        showHubNotice('alarmSettingsToast', (data.status === 'success' ? '✅ ' : '❌ ') + data.message, data.status === 'success');
+    } catch (e) {
+        showHubNotice('alarmSettingsToast', '❌ Failed to save alarm schedule.', false);
+    }
+}
+
+async function triggerInstantAlarm(type) {
+    const label = type === 'clock_out' ? 'Clock-Out' : 'Clock-In';
+    if (!confirm(`Send an immediate ${label} background alarm push (and email fallback if enabled) to all staff who haven't clocked ${type === 'clock_out' ? 'out' : 'in'} today?`)) return;
+    showHubNotice('alarmSettingsToast', `⏳ Sending ${label} alarm pushes to unclocked staff...`, true);
+    try {
+        const res = await fetch(`/api/cron_attendance_reminders.php?force=1&slot=${encodeURIComponent(type)}`, { credentials: 'include' });
+        const data = await res.json();
+        if (data.status === 'success' && data.data) {
+            const d = data.data;
+            showHubNotice('alarmSettingsToast', `✅ ${label} Alarm Sent! Unclocked staff: ${d.target_count} | Push delivered: ${d.push_sent_staff} staff (${d.push_sent_devices} devices) | Email sent: ${d.email_sent}`, true);
+        } else {
+            showHubNotice('alarmSettingsToast', '❌ ' + (data.message || 'Alarm dispatch failed.'), false);
+        }
+    } catch (e) {
+        showHubNotice('alarmSettingsToast', '❌ Network error triggering alarm.', false);
     }
 }
 </script>

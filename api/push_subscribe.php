@@ -1,19 +1,19 @@
 <?php
 /**
- * PUSH SUBSCRIBE — Attendance System
- * Stores and manages Web Push subscriptions for mobile reminder alerts.
+ * PUSH SUBSCRIBE & VAPID CONFIG — TDS Attendance System
+ *
+ * Handles:
+ *  - GET  ?action=vapid_public_key : Returns the real P-256 VAPID public key + configured reminder schedule
+ *  - GET  ?action=check_status     : Returns current staff clock-in/out status & active alarm schedule (used by SW & Dashboard)
+ *  - POST action=subscribe         : Saves browser/PWA Web Push subscription to push_subscriptions
+ *  - POST action=unsubscribe       : Removes subscription
+ *  - POST action=test_self         : Sends an immediate real Web Push alarm to the current user's registered devices
  */
 
 include(__DIR__ . "/includes/config.php");
+require_once(__DIR__ . "/lib/WebPush.php");
 
-header('Content-Type: application/json');
-
-if (!isset($_SESSION['staff_id']) && !isset($_SESSION['admin_id'])) {
-    echo json_encode(['status' => 'error', 'message' => 'Not authenticated']);
-    exit;
-}
-
-$user_id = $_SESSION['staff_id'] ?? ('admin_' . ($_SESSION['admin_id'] ?? '1'));
+header('Content-Type: application/json; charset=utf-8');
 
 // Auto-create push_subscriptions table
 $conn->query("CREATE TABLE IF NOT EXISTS `push_subscriptions` (
@@ -28,21 +28,124 @@ $conn->query("CREATE TABLE IF NOT EXISTS `push_subscriptions` (
     UNIQUE KEY `uniq_staff_endpoint` (`staff_id`, `endpoint`(191))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
-$raw = file_get_contents('php://input');
-$data = json_decode($raw, true) ?: $_POST;
+$raw  = file_get_contents('php://input');
+$data = json_decode($raw, true);
+if (!is_array($data)) {
+    $data = $_POST;
+}
 
-$action = $data['action'] ?? 'subscribe';
+$action = trim((string)($_GET['action'] ?? ($data['action'] ?? 'subscribe')));
 
+// Helper: load configured alarm schedule
+function tds_get_reminder_schedule(mysqli $conn): array
+{
+    $enabled     = get_system_setting($conn, 'reminder_enabled', '1') === '1';
+    $weekdays    = get_system_setting($conn, 'reminder_weekdays_only', '1') === '1';
+    $inRaw       = get_system_setting($conn, 'reminder_clock_in_times', '08:00,08:15,08:30');
+    $outRaw      = get_system_setting($conn, 'reminder_clock_out_times', '17:05,17:15,17:30');
+
+    $parse = function (string $s): array {
+        return array_values(array_filter(array_map('trim', explode(',', $s)), function ($t) {
+            return preg_match('/^\d{2}:\d{2}$/', $t) === 1;
+        }));
+    };
+
+    return [
+        'enabled'         => $enabled,
+        'weekdays_only'   => $weekdays,
+        'clock_in_times'  => $parse($inRaw) ?: ['08:00', '08:15', '08:30'],
+        'clock_out_times' => $parse($outRaw) ?: ['17:05', '17:15', '17:30'],
+        'server_time'     => date('H:i'),
+        'server_date'     => date('Y-m-d'),
+        'day_of_week'     => (int)date('N'), // 1=Mon .. 7=Sun
+    ];
+}
+
+// ── GET VAPID PUBLIC KEY (available to authenticated staff & admin) ────
+if ($action === 'vapid_public_key') {
+    if (!isset($_SESSION['staff_id']) && !isset($_SESSION['admin_id'])) {
+        http_response_code(401);
+        echo json_encode(['status' => 'error', 'message' => 'Not authenticated']);
+        exit;
+    }
+
+    try {
+        $vapid = TDSWebPush::getVapidKeys($conn);
+        $user_id = $_SESSION['staff_id'] ?? ('admin_' . ($_SESSION['admin_id'] ?? '1'));
+        $subCount = 0;
+        $st = $conn->prepare("SELECT COUNT(*) AS c FROM `push_subscriptions` WHERE staff_id = ?");
+        if ($st) {
+            $st->bind_param("s", $user_id);
+            $st->execute();
+            $subCount = (int)($st->get_result()->fetch_assoc()['c'] ?? 0);
+            $st->close();
+        }
+        echo json_encode([
+            'status'          => 'success',
+            'public_key'      => $vapid['public_key'],
+            'subscribed_count'=> $subCount,
+            'schedule'        => tds_get_reminder_schedule($conn),
+        ]);
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['status' => 'error', 'message' => 'VAPID setup error: ' . $e->getMessage()]);
+    }
+    exit;
+}
+
+if (!isset($_SESSION['staff_id']) && !isset($_SESSION['admin_id'])) {
+    http_response_code(401);
+    echo json_encode(['status' => 'error', 'message' => 'Not authenticated']);
+    exit;
+}
+
+$user_id = $_SESSION['staff_id'] ?? ('admin_' . ($_SESSION['admin_id'] ?? '1'));
+
+// ── CHECK LIVE CLOCK STATUS (Used by Service Worker & Dashboard) ───────
+if ($action === 'check_status') {
+    $isStaff    = !empty($_SESSION['staff_id']);
+    $clockedIn  = false;
+    $clockedOut = false;
+    $clockInStr = null;
+
+    if ($isStaff) {
+        $today = date('Y-m-d');
+        $st = $conn->prepare("SELECT clock_in, clock_out FROM attendance WHERE staff_id = ? AND DATE(clock_in) = ? ORDER BY id DESC LIMIT 1");
+        if ($st) {
+            $st->bind_param("ss", $_SESSION['staff_id'], $today);
+            $st->execute();
+            $rec = $st->get_result()->fetch_assoc();
+            $st->close();
+            if ($rec) {
+                $clockedIn  = true;
+                $clockedOut = !empty($rec['clock_out']);
+                $clockInStr = date('h:i A', strtotime($rec['clock_in']));
+            }
+        }
+    }
+
+    echo json_encode([
+        'status'        => 'success',
+        'is_staff'      => $isStaff,
+        'clocked_in'    => $clockedIn,
+        'clocked_out'   => $clockedOut,
+        'clock_in_time' => $clockInStr,
+        'schedule'      => tds_get_reminder_schedule($conn),
+    ]);
+    exit;
+}
+
+// ── SUBSCRIBE DEVICE TO WEB PUSH ───────────────────────────────────────
 if ($action === 'subscribe') {
-    $sub = $data['subscription'] ?? [];
-    $endpoint = trim($sub['endpoint'] ?? '');
-    $keys = $sub['keys'] ?? [];
-    $p256dh = trim($keys['p256dh'] ?? '');
-    $auth = trim($keys['auth'] ?? '');
-    $ua = substr($_SERVER['HTTP_USER_AGENT'] ?? '', 0, 250);
+    $sub      = $data['subscription'] ?? [];
+    $endpoint = trim((string)($sub['endpoint'] ?? ''));
+    $keys     = $sub['keys'] ?? [];
+    $p256dh   = trim((string)($keys['p256dh'] ?? ''));
+    $auth     = trim((string)($keys['auth'] ?? ''));
+    $ua       = substr($_SERVER['HTTP_USER_AGENT'] ?? '', 0, 250);
 
-    if (empty($endpoint) || empty($p256dh) || empty($auth)) {
-        echo json_encode(['status' => 'error', 'message' => 'Invalid push subscription payload']);
+    if ($endpoint === '' || $p256dh === '' || $auth === '') {
+        echo json_encode(['status' => 'error', 'message' => 'Invalid push subscription payload (missing endpoint/p256dh/auth).']);
         exit;
     }
 
@@ -52,16 +155,19 @@ if ($action === 'subscribe') {
         $ok = $stmt->execute();
         $stmt->close();
         if ($ok) {
-            echo json_encode(['status' => 'success', 'message' => 'Attendance reminders registered on this device!']);
+            echo json_encode(['status' => 'success', 'message' => '🔔 Alarm reminders registered on this device! You will now be alerted even when the app is closed.']);
             exit;
         }
     }
 
     echo json_encode(['status' => 'error', 'message' => 'Failed to save subscription: ' . $conn->error]);
     exit;
-} elseif ($action === 'unsubscribe') {
-    $endpoint = trim($data['endpoint'] ?? '');
-    if (!empty($endpoint)) {
+}
+
+// ── UNSUBSCRIBE DEVICE ─────────────────────────────────────────────────
+if ($action === 'unsubscribe') {
+    $endpoint = trim((string)($data['endpoint'] ?? ''));
+    if ($endpoint !== '') {
         $stmt = $conn->prepare("DELETE FROM `push_subscriptions` WHERE staff_id = ? AND endpoint = ?");
         if ($stmt) {
             $stmt->bind_param("ss", $user_id, $endpoint);
@@ -70,6 +176,52 @@ if ($action === 'subscribe') {
         }
     }
     echo json_encode(['status' => 'success', 'message' => 'Reminders disabled on this device.']);
+    exit;
+}
+
+// ── SEND IMMEDIATE TEST ALARM PUSH TO CURRENT USER ─────────────────────
+if ($action === 'test_self') {
+    $type = ($data['type'] ?? 'clock_in') === 'clock_out' ? 'clock_out' : 'clock_in';
+    $payload = [
+        'type'      => $type,
+        'slot'      => 'test_alarm',
+        'alarm'     => true,
+        'title'     => $type === 'clock_out'
+            ? '🚨 ALARM: You Have Not Clocked Out Today!'
+            : '🚨 ALARM: You Have Not Clocked In Today!',
+        'body'      => $type === 'clock_out'
+            ? 'Test Alert (' . date('h:i A') . '): Your shift has ended — tap now to clock out before 7:00 PM.'
+            : 'Test Alert (' . date('h:i A') . '): You have not clocked in yet today. Tap now to verify your attendance!',
+        'icon'      => '/asset/img/icon-192.png',
+        'badge'     => '/asset/img/icon-192.png',
+        'url'       => '/api/dashboard.php?alarm_action=' . $type,
+        'timestamp' => time(),
+    ];
+
+    $res = TDSWebPush::sendToStaff($conn, $user_id, $payload, [
+        'urgency' => 'high',
+        'ttl'     => 300,
+        'topic'   => 'tds-alarm-' . $type,
+    ]);
+
+    if ($res['devices'] === 0) {
+        echo json_encode([
+            'status'  => 'error',
+            'message' => 'No push subscription saved for this device yet. Click "Turn On Alarm Alerts" first.',
+        ]);
+    } elseif ($res['sent'] > 0) {
+        echo json_encode([
+            'status'  => 'success',
+            'message' => "✅ Alarm push sent to {$res['sent']} device(s)! Check your phone/desktop notification tray.",
+            'result'  => $res,
+        ]);
+    } else {
+        echo json_encode([
+            'status'  => 'error',
+            'message' => 'Push delivery failed: ' . implode('; ', $res['errors'] ?? ['Unknown error']),
+            'result'  => $res,
+        ]);
+    }
     exit;
 }
 

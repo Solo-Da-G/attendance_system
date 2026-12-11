@@ -21,6 +21,10 @@ Options -Indexes
     RewriteRule ^lib/ - [F,L]
     RewriteRule ^sql/ - [F,L]
 
+    # Route HRMIS Open REST API v1 (/api/v1/... or /v1/...)
+    RewriteRule ^(?:api/)?v1/(.*)$ api/hrmis_api.php?endpoint=$1 [QSA,L]
+    RewriteRule ^(?:api/)?v1/?$ api/hrmis_api.php?endpoint=health [QSA,L]
+
     # Force HTTPS on cloud hosting (uncomment when on cloud)
     # RewriteCond %{HTTPS} off
     # RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
