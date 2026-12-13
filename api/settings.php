@@ -139,11 +139,20 @@ try {
 
 $push_device_count = 0;
 $push_staff_count  = 0;
+$push_devices_list = [];
 if (db_has_table($conn, 'push_subscriptions')) {
     $ps_res = $conn->query("SELECT COUNT(*) AS devices, COUNT(DISTINCT staff_id) AS users FROM `push_subscriptions`");
     if ($ps_res && $ps_row = $ps_res->fetch_assoc()) {
         $push_device_count = (int)($ps_row['devices'] ?? 0);
         $push_staff_count  = (int)($ps_row['users'] ?? 0);
+    }
+    $pd_res = $conn->query("SELECT p.staff_id, COALESCE(s.full_name, p.staff_id) AS display_name, s.branch, p.user_agent, p.updated_at
+                            FROM `push_subscriptions` p
+                            LEFT JOIN `staff` s ON s.staff_id = p.staff_id
+                            ORDER BY p.updated_at DESC
+                            LIMIT 50");
+    if ($pd_res) {
+        while ($pd_row = $pd_res->fetch_assoc()) $push_devices_list[] = $pd_row;
     }
 }
 
@@ -715,6 +724,52 @@ $cron_trigger_url      = $hrmis_base_url . '/api/cron_attendance_reminders.php?k
                     Create a free 5-minute HTTP GET job at <strong>cron-job.org</strong> pointing to the URL above. Every time a scheduled alarm minute hits, the server pushes encrypted VAPID alarms straight to every unclocked staff member's phone — even when the app is closed!
                 </div>
             </div>
+
+            <!-- Registered Alarm Devices Visibility -->
+            <details style="margin-top:14px; background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 14px;">
+                <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#334155;">
+                    📱 View Registered Staff Alarm Devices (<?php echo count($push_devices_list); ?> connected)
+                </summary>
+                <div style="margin-top:10px; overflow-x:auto;">
+                    <?php if (empty($push_devices_list)): ?>
+                        <div style="font-size:12.5px; color:#64748b; padding:8px 0;">No staff devices registered yet. Staff must sign in with their <strong>Staff ID</strong> and tap <strong>Allow</strong> on notifications.</div>
+                    <?php else: ?>
+                        <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                            <thead>
+                                <tr style="background:#f8fafc; text-align:left; color:#475569;">
+                                    <th style="padding:7px 8px;">User / Staff ID</th>
+                                    <th style="padding:7px 8px;">Branch</th>
+                                    <th style="padding:7px 8px;">Device / Browser</th>
+                                    <th style="padding:7px 8px;">Last Synced</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($push_devices_list as $pd):
+                                    $ua = (string)($pd['user_agent'] ?? '');
+                                    $devLabel = stripos($ua, 'iPhone') !== false ? '📱 iPhone'
+                                        : (stripos($ua, 'Android') !== false ? '📱 Android'
+                                        : (stripos($ua, 'Windows') !== false ? '💻 Windows PC'
+                                        : (stripos($ua, 'Mac') !== false ? '💻 Mac' : '🌐 Browser')));
+                                    $isAdminAcc = str_starts_with((string)$pd['staff_id'], 'admin_');
+                                ?>
+                                <tr style="border-top:1px solid #f1f5f9;">
+                                    <td style="padding:7px 8px; font-weight:700; color:#0f172a;">
+                                        <?php echo htmlspecialchars($pd['display_name']); ?>
+                                        <span style="font-weight:500; color:#64748b;">(<?php echo htmlspecialchars($pd['staff_id']); ?>)</span>
+                                        <?php if ($isAdminAcc): ?>
+                                            <span style="font-size:10px; background:#fef3c7; color:#92400e; padding:2px 6px; border-radius:99px; margin-left:4px;">Admin only</span>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td style="padding:7px 8px; color:#475569;"><?php echo htmlspecialchars($pd['branch'] ?: '—'); ?></td>
+                                    <td style="padding:7px 8px; color:#475569;"><?php echo $devLabel; ?></td>
+                                    <td style="padding:7px 8px; color:#64748b;"><?php echo htmlspecialchars($pd['updated_at'] ?? ''); ?></td>
+                                </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    <?php endif; ?>
+                </div>
+            </details>
         </div>
     </div>
 

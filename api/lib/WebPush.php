@@ -97,7 +97,10 @@ class TDSWebPush
             $subject = function_exists('get_system_setting') ? get_system_setting($conn, 'vapid_subject', '') : '';
         }
         if ($subject === '') {
-            $fromEmail = getenv('BREVO_FROM_EMAIL') ?: 'admin@tds-attendance.app';
+            $fromEmail = trim((string)(getenv('BREVO_FROM_EMAIL') ?: ''));
+            if ($fromEmail === '' || !filter_var($fromEmail, FILTER_VALIDATE_EMAIL)) {
+                $fromEmail = 'admin@tds-attendance.app';
+            }
             $subject = 'mailto:' . $fromEmail;
         }
 

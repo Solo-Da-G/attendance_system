@@ -149,6 +149,25 @@ if ($action === 'subscribe') {
         exit;
     }
 
+    // Bind this browser/device endpoint exclusively to the currently logged-in user
+    $clean = $conn->prepare("DELETE FROM `push_subscriptions` WHERE endpoint = ? AND staff_id <> ?");
+    if ($clean) {
+        $clean->bind_param("ss", $endpoint, $user_id);
+        $clean->execute();
+        $clean->close();
+    }
+
+    // If pushsubscriptionchange rotated the endpoint, remove the stale old endpoint too
+    $oldEndpoint = trim((string)($data['old_endpoint'] ?? ''));
+    if ($oldEndpoint !== '' && $oldEndpoint !== $endpoint) {
+        $rmOld = $conn->prepare("DELETE FROM `push_subscriptions` WHERE endpoint = ? AND staff_id = ?");
+        if ($rmOld) {
+            $rmOld->bind_param("ss", $oldEndpoint, $user_id);
+            $rmOld->execute();
+            $rmOld->close();
+        }
+    }
+
     $stmt = $conn->prepare("INSERT INTO `push_subscriptions` (staff_id, endpoint, p256dh, auth, user_agent) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE p256dh = VALUES(p256dh), auth = VALUES(auth), user_agent = VALUES(user_agent), updated_at = NOW()");
     if ($stmt) {
         $stmt->bind_param("sssss", $user_id, $endpoint, $p256dh, $auth, $ua);

@@ -636,18 +636,92 @@ $user_role_label = $is_admin ? 'Administrator' : 'Staff Employee';
         if (desktopInstalledBadge) desktopInstalledBadge.style.display = 'block';
     });
 
-    // Service Worker Registration for PWA Support
+    // Service Worker Registration + Global Background Push Auto-Sync (runs on EVERY logged-in page)
     if ('serviceWorker' in navigator) {
+        const b64UrlToUint8 = (str) => {
+            const pad = '='.repeat((4 - (str.length % 4)) % 4);
+            const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
+            const raw = atob(b64);
+            const arr = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+            return arr;
+        };
+
+        const syncBackgroundPushIfAllowed = async (reg) => {
+            if (!('Notification' in window) || Notification.permission !== 'granted' || !('PushManager' in window)) return;
+            try {
+                const keyRes = await fetch('/api/push_subscribe.php?action=vapid_public_key', { credentials: 'include' });
+                if (!keyRes.ok) return;
+                const keyData = await keyRes.json();
+                if (!keyData || keyData.status !== 'success' || !keyData.public_key) return;
+
+                const appServerKey = b64UrlToUint8(keyData.public_key);
+                const readyReg = reg || await navigator.serviceWorker.ready;
+                let sub = await readyReg.pushManager.getSubscription();
+                if (sub) {
+                    const existingKey = sub.options && sub.options.applicationServerKey;
+                    let same = false;
+                    if (existingKey) {
+                        const existingArr = new Uint8Array(existingKey);
+                        if (existingArr.length === appServerKey.length) {
+                            same = existingArr.every((v, i) => v === appServerKey[i]);
+                        }
+                    }
+                    if (!same) {
+                        try { await sub.unsubscribe(); } catch (_) {}
+                        sub = null;
+                    }
+                }
+                if (!sub) {
+                    sub = await readyReg.pushManager.subscribe({
+                        userVisibleOnly: true,
+                        applicationServerKey: appServerKey
+                    });
+                }
+                if (sub) {
+                    await fetch('/api/push_subscribe.php', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({ action: 'subscribe', subscription: sub.toJSON ? sub.toJSON() : sub })
+                    });
+                }
+            } catch (_) {}
+        };
+
         const registerSW = () => {
-            navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((err) => {
-                console.log('PWA Service Worker registration skipped: ', err);
-            });
+            navigator.serviceWorker.register('/sw.js', { scope: '/' })
+                .then((reg) => {
+                    if (reg && reg.update) reg.update().catch(() => {});
+                    return navigator.serviceWorker.ready;
+                })
+                .then((readyReg) => syncBackgroundPushIfAllowed(readyReg))
+                .catch((err) => {
+                    console.log('PWA Service Worker registration skipped: ', err);
+                });
         };
         if (document.readyState === 'complete' || document.readyState === 'interactive') {
             registerSW();
         } else {
             window.addEventListener('DOMContentLoaded', registerSW);
         }
+
+        // Unsubscribe THIS device cleanly when the user manually logs out
+        document.addEventListener('click', (e) => {
+            const link = e.target && e.target.closest ? e.target.closest('a[href*="logout.php"]') : null;
+            if (!link || !('PushManager' in window)) return;
+            navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => {
+                if (sub && sub.endpoint) {
+                    fetch('/api/push_subscribe.php', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        keepalive: true,
+                        body: JSON.stringify({ action: 'unsubscribe', endpoint: sub.endpoint })
+                    }).catch(() => {});
+                }
+            }).catch(() => {});
+        }, true);
     }
 })();
 </script>

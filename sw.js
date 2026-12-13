@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tds-attendance-v4';
+const CACHE_NAME = 'tds-attendance-v5';
 const ASSETS = [
   '/',
   '/asset/css/style.css',
@@ -167,6 +167,44 @@ self.addEventListener('notificationclick', (event) => {
         return self.clients.openWindow(targetUrl);
       }
     })
+  );
+});
+
+// ── Automatic Background Re-Subscription when FCM/Apple rotates push tokens ──
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const keyRes = await fetch('/api/push_subscribe.php?action=vapid_public_key', { credentials: 'include' });
+        if (!keyRes.ok) return;
+        const keyData = await keyRes.json();
+        if (!keyData || keyData.status !== 'success' || !keyData.public_key) return;
+
+        const padding = '='.repeat((4 - (keyData.public_key.length % 4)) % 4);
+        const b64 = (keyData.public_key + padding).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = atob(b64);
+        const appServerKey = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) appServerKey[i] = raw.charCodeAt(i);
+
+        const newSub = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appServerKey
+        });
+        if (!newSub) return;
+
+        const oldEndpoint = event.oldSubscription ? event.oldSubscription.endpoint : '';
+        await fetch('/api/push_subscribe.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            action: 'subscribe',
+            old_endpoint: oldEndpoint,
+            subscription: newSub.toJSON ? newSub.toJSON() : newSub
+          })
+        });
+      } catch (_) {}
+    })()
   );
 });
 
