@@ -212,6 +212,7 @@ if ($action === 'save_reminder_settings') {
     $enabled     = !empty($input['reminder_enabled']) ? '1' : '0';
     $weekdays    = !empty($input['reminder_weekdays_only']) ? '1' : '0';
     $emailFallb  = !empty($input['reminder_email_fallback']) ? '1' : '0';
+    $onboardPop  = !empty($input['reminder_prompt_onboard']) ? '1' : '0';
     $inTimesRaw  = trim((string)($input['reminder_clock_in_times'] ?? '08:00,08:15,08:30'));
     $outTimesRaw = trim((string)($input['reminder_clock_out_times'] ?? '17:05,17:15,17:30'));
 
@@ -235,6 +236,7 @@ if ($action === 'save_reminder_settings') {
     set_system_setting($conn, 'reminder_enabled', $enabled);
     set_system_setting($conn, 'reminder_weekdays_only', $weekdays);
     set_system_setting($conn, 'reminder_email_fallback', $emailFallb);
+    set_system_setting($conn, 'reminder_prompt_onboard', $onboardPop);
     set_system_setting($conn, 'reminder_clock_in_times', $cleanIn);
     set_system_setting($conn, 'reminder_clock_out_times', $cleanOut);
 

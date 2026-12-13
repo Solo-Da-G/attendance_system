@@ -2151,6 +2151,35 @@ if ($staff_id) {
       </div>
   </div>
 
+  <!-- 1-Tap Staff Alarm Onboarding Popup (Guided Self-Setup for Non-Tech Staff & Remote States) -->
+  <div id="alarmOnboardModal" class="att-reminder-modal-overlay" style="display:none; z-index:100001;" role="dialog" aria-modal="true">
+      <div class="att-reminder-card" style="max-width:430px; border:2px solid rgba(16,185,129,0.35); box-shadow:0 25px 50px -12px rgba(5,150,105,0.28);">
+          <div id="onboardPulseIcon" class="att-reminder-pulse-icon" style="background:#d1fae5; border-color:#10b981; animation:none; font-size:46px;">🔔</div>
+          <div id="onboardBadge" class="att-reminder-badge" style="background:#ecfdf5; color:#047857; border-color:#a7f3d0;">1-TIME QUICK SETUP (2 SECONDS)</div>
+          <h3 id="onboardTitle" class="att-reminder-title" style="font-size:1.3rem;">Turn On Attendance Alarms</h3>
+          <p id="onboardSubtitle" class="att-reminder-msg" style="margin-bottom:14px;">
+              Never forget to clock in or clock out! Your phone will automatically alert you — <strong>even when the app is closed</strong>.
+          </p>
+
+          <!-- Dynamic step box (swaps cleanly for Android/Desktop vs iPhone Safari vs Blocked) -->
+          <div id="onboardStepsBox" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:14px 16px; text-align:left; font-size:13.5px; color:#334155; line-height:1.55; margin-bottom:18px;">
+              <div style="margin-bottom:6px;"><strong>Step 1:</strong> Tap the big green button below.</div>
+              <div><strong>Step 2:</strong> Tap <strong>"Allow"</strong> when your phone asks.</div>
+          </div>
+
+          <div id="onboardStatusMsg" style="display:none; padding:10px 12px; border-radius:10px; font-size:13px; font-weight:700; margin-bottom:14px;"></div>
+
+          <div style="display:flex; flex-direction:column; gap:10px;">
+              <button type="button" id="onboardPrimaryBtn" onclick="handleOnboardEnableClick()" style="width:100%; padding:15px 18px; border:none; border-radius:14px; background:linear-gradient(135deg,#10b981,#059669); color:#fff; font-size:15.5px; font-weight:800; cursor:pointer; box-shadow:0 8px 20px rgba(16,185,129,0.35);">
+                  🔔 TAP HERE TO TURN ON ALERTS
+              </button>
+              <button type="button" id="onboardSkipBtn" onclick="dismissAlarmOnboarding()" style="width:100%; padding:10px; border:none; background:transparent; color:#64748b; font-size:13px; font-weight:600; cursor:pointer; text-decoration:underline;">
+                  Not now — take me to clock in
+              </button>
+          </div>
+      </div>
+  </div>
+
 <?php if ($staff_id): ?>
 <script src="/asset/js/face-api.min.js?v=<?php echo $face_api_version; ?>"></script>
 <script src="/asset/js/clock-face.js?v=<?php echo $clock_face_version; ?>"></script>
@@ -3871,6 +3900,7 @@ async function submitCardClock() {
 <?php
 $rem_enabled   = get_system_setting($conn, 'reminder_enabled', '1') === '1';
 $rem_weekdays  = get_system_setting($conn, 'reminder_weekdays_only', '1') === '1';
+$rem_onboard   = get_system_setting($conn, 'reminder_prompt_onboard', '1') === '1';
 $rem_in_times  = array_values(array_filter(array_map('trim', explode(',', get_system_setting($conn, 'reminder_clock_in_times', '08:00,08:15,08:30')))));
 $rem_out_times = array_values(array_filter(array_map('trim', explode(',', get_system_setting($conn, 'reminder_clock_out_times', '17:05,17:15,17:30')))));
 ?>
@@ -3884,6 +3914,7 @@ const USER_ATTENDANCE_STATE = {
 const ALARM_SCHEDULE = {
     enabled: <?php echo $rem_enabled ? 'true' : 'false'; ?>,
     weekdaysOnly: <?php echo $rem_weekdays ? 'true' : 'false'; ?>,
+    promptOnboard: <?php echo $rem_onboard ? 'true' : 'false'; ?>,
     clockInTimes: <?php echo json_encode(!empty($rem_in_times) ? $rem_in_times : ['08:00', '08:15', '08:30']); ?>,
     clockOutTimes: <?php echo json_encode(!empty($rem_out_times) ? $rem_out_times : ['17:05', '17:15', '17:30']); ?>
 };
@@ -4316,11 +4347,153 @@ if ('serviceWorker' in navigator) {
     });
 }
 
+// ── 1-Tap Staff Alarm Onboarding Popup (for non-tech & remote-state staff) ──
+let onboardMode = 'default'; // 'default' | 'ios_safari' | 'blocked'
+
+function dismissAlarmOnboarding() {
+    const modal = document.getElementById('alarmOnboardModal');
+    if (modal) modal.style.display = 'none';
+    try { sessionStorage.setItem('tds_onboard_skipped_session', '1'); } catch (_) {}
+}
+
+function showOnboardStatus(text, isSuccess) {
+    const box = document.getElementById('onboardStatusMsg');
+    if (!box) return;
+    box.style.display = 'block';
+    box.style.background = isSuccess ? '#ecfdf5' : '#fef2f2';
+    box.style.color = isSuccess ? '#065f46' : '#991b1b';
+    box.style.border = isSuccess ? '1px solid #6ee7b7' : '1px solid #fca5a5';
+    box.textContent = text;
+}
+
+function maybeShowAlarmOnboardingPopup() {
+    if (!USER_ATTENDANCE_STATE.isStaff || !ALARM_SCHEDULE.enabled || !ALARM_SCHEDULE.promptOnboard) return;
+    try {
+        if (sessionStorage.getItem('tds_onboard_skipped_session') === '1') return;
+    } catch (_) {}
+
+    // Never collide with an active ringing alarm modal
+    const alarmModal = document.getElementById('attendanceReminderModal');
+    if (alarmModal && alarmModal.style.display === 'flex') return;
+
+    const modal = document.getElementById('alarmOnboardModal');
+    if (!modal) return;
+
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const isStandalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || (window.navigator.standalone === true);
+
+    const icon = document.getElementById('onboardPulseIcon');
+    const badge = document.getElementById('onboardBadge');
+    const title = document.getElementById('onboardTitle');
+    const steps = document.getElementById('onboardStepsBox');
+    const primaryBtn = document.getElementById('onboardPrimaryBtn');
+    const skipBtn = document.getElementById('onboardSkipBtn');
+
+    // Case 1: iPhone/iPad inside Safari browser (must Add to Home Screen first for iOS push)
+    if (isIOS && !isStandalone) {
+        onboardMode = 'ios_safari';
+        if (icon) { icon.textContent = '📱'; icon.style.background = '#e0f2fe'; icon.style.borderColor = '#0284c7'; }
+        if (badge) { badge.textContent = 'IPHONE 3-STEP SETUP'; badge.style.background = '#e0f2fe'; badge.style.color = '#0369a1'; badge.style.borderColor = '#bae6fd'; }
+        if (title) title.textContent = 'Add App to iPhone Home Screen';
+        if (steps) {
+            steps.innerHTML =
+                '<div style="margin-bottom:8px;"><strong>Step 1:</strong> Tap the <strong>Share button (⬆️)</strong> at the bottom of Safari.</div>' +
+                '<div style="margin-bottom:8px;"><strong>Step 2:</strong> Scroll down and tap <strong>"Add to Home Screen" (➕)</strong>.</div>' +
+                '<div><strong>Step 3:</strong> Open the new <strong>TDS Attendance</strong> icon on your Home Screen and tap <strong>Allow</strong>!</div>';
+        }
+        if (primaryBtn) {
+            primaryBtn.textContent = '✅ Got It — Continue to Clock In';
+            primaryBtn.style.background = 'linear-gradient(135deg,#0284c7,#0369a1)';
+        }
+        if (skipBtn) skipBtn.style.display = 'none';
+        modal.style.display = 'flex';
+        return;
+    }
+
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+        return;
+    }
+
+    // Already enabled — never show onboarding popup!
+    if (Notification.permission === 'granted') {
+        return;
+    }
+
+    // Case 2: Previously accidentally blocked
+    if (Notification.permission === 'denied') {
+        onboardMode = 'blocked';
+        if (icon) { icon.textContent = '🔕'; icon.style.background = '#fef3c7'; icon.style.borderColor = '#f59e0b'; }
+        if (badge) { badge.textContent = 'NOTIFICATIONS CURRENTLY BLOCKED'; badge.style.background = '#fef3c7'; badge.style.color = '#92400e'; badge.style.borderColor = '#fcd34d'; }
+        if (title) title.textContent = 'Unblock Attendance Alarms';
+        if (steps) {
+            steps.innerHTML = isIOS
+                ? '<div style="margin-bottom:6px;"><strong>Step 1:</strong> Open iPhone <strong>Settings → Notifications → TDS Attendance</strong>.</div><div><strong>Step 2:</strong> Turn ON <strong>Allow Notifications</strong>, then return here.</div>'
+                : '<div style="margin-bottom:6px;"><strong>Step 1:</strong> Tap the <strong>Lock / Tune icon (🔒)</strong> next to the website address at the top.</div><div><strong>Step 2:</strong> Tap <strong>Permissions → Notifications → Allow</strong>, then tap below.</div>';
+        }
+        if (primaryBtn) {
+            primaryBtn.textContent = '🔄 I Turned It On — Check Again';
+            primaryBtn.style.background = 'linear-gradient(135deg,#f59e0b,#d97706)';
+        }
+        if (skipBtn) { skipBtn.style.display = 'block'; skipBtn.textContent = 'Continue to Clock In'; }
+        modal.style.display = 'flex';
+        return;
+    }
+
+    // Case 3: Default (not asked yet — Android Chrome, Edge, Desktop, iPhone Home Screen PWA)
+    onboardMode = 'default';
+    modal.style.display = 'flex';
+}
+
+async function handleOnboardEnableClick() {
+    if (onboardMode === 'ios_safari') {
+        dismissAlarmOnboarding();
+        return;
+    }
+    if (onboardMode === 'blocked') {
+        location.reload();
+        return;
+    }
+
+    const btn = document.getElementById('onboardPrimaryBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Waiting for you to tap Allow…'; }
+
+    try {
+        const perm = await Notification.requestPermission();
+        if (perm === 'granted') {
+            if (btn) btn.textContent = '⏳ Connecting your phone…';
+            try { sessionStorage.removeItem('tds_push_last_sync'); } catch (_) {}
+            const ok = await registerVapidPushSubscription(true);
+            const banner = document.getElementById('webPushPromptBanner');
+            if (banner) banner.style.display = 'none';
+            const activeBar = document.getElementById('webPushActiveBar');
+            if (activeBar) activeBar.style.display = 'flex';
+
+            if (window.TDSAudio) { try { TDSAudio.playSuccess(); } catch (_) {} }
+            showOnboardStatus(ok ? '🎉 All Done! Your phone will now remind you automatically!' : '✅ Permission granted! Alerts are now active.', true);
+            if (btn) btn.textContent = '✅ Connected!';
+            setTimeout(() => {
+                const modal = document.getElementById('alarmOnboardModal');
+                if (modal) modal.style.display = 'none';
+            }, 1300);
+        } else if (perm === 'denied') {
+            showOnboardStatus('⚠️ You tapped Block. Tap the lock icon (🔒) beside the address bar to turn Notifications back ON.', false);
+            if (btn) { btn.disabled = false; btn.textContent = '🔄 Try Again'; }
+        } else {
+            showOnboardStatus('ℹ️ Please tap the green button again and select "Allow" so your reminders work.', false);
+            if (btn) { btn.disabled = false; btn.textContent = '🔔 TAP HERE TO TURN ON ALERTS'; }
+        }
+    } catch (e) {
+        showOnboardStatus('⚠️ Could not activate alerts on this browser. You can still clock in normally.', false);
+        if (btn) { btn.disabled = false; btn.textContent = '🔔 TAP HERE TO TURN ON ALERTS'; }
+    }
+}
+
 // Start alarm monitor on dashboard load
 document.addEventListener('DOMContentLoaded', function() {
     checkAttendanceReminders();
     setInterval(checkAttendanceReminders, 20000);
     initPushNotificationBanner();
+    setTimeout(maybeShowAlarmOnboardingPopup, 1200);
 
     // If user tapped a background push alarm notification to open the app, focus clocking card immediately
     const urlParams = new URLSearchParams(window.location.search);

@@ -140,6 +140,12 @@ try {
 $push_device_count = 0;
 $push_staff_count  = 0;
 $push_devices_list = [];
+$unsubscribed_staff = [];
+$total_active_staff = 0;
+$st_cnt_res = $conn->query("SELECT COUNT(*) AS c FROM `staff` WHERE deleted_at IS NULL");
+if ($st_cnt_res && $st_cnt_row = $st_cnt_res->fetch_assoc()) {
+    $total_active_staff = (int)($st_cnt_row['c'] ?? 0);
+}
 if (db_has_table($conn, 'push_subscriptions')) {
     $ps_res = $conn->query("SELECT COUNT(*) AS devices, COUNT(DISTINCT staff_id) AS users FROM `push_subscriptions`");
     if ($ps_res && $ps_row = $ps_res->fetch_assoc()) {
@@ -150,15 +156,29 @@ if (db_has_table($conn, 'push_subscriptions')) {
                             FROM `push_subscriptions` p
                             LEFT JOIN `staff` s ON s.staff_id = p.staff_id
                             ORDER BY p.updated_at DESC
-                            LIMIT 50");
+                            LIMIT 100");
     if ($pd_res) {
         while ($pd_row = $pd_res->fetch_assoc()) $push_devices_list[] = $pd_row;
+    }
+    $unsub_res = $conn->query("SELECT s.staff_id, s.full_name, s.branch, s.phone
+                               FROM `staff` s
+                               WHERE s.deleted_at IS NULL
+                                 AND s.staff_id NOT IN (SELECT DISTINCT staff_id FROM `push_subscriptions`)
+                               ORDER BY s.branch ASC, s.full_name ASC");
+    if ($unsub_res) {
+        while ($ur = $unsub_res->fetch_assoc()) $unsubscribed_staff[] = $ur;
+    }
+} else {
+    $unsub_res = $conn->query("SELECT staff_id, full_name, branch, phone FROM `staff` WHERE deleted_at IS NULL ORDER BY branch ASC, full_name ASC");
+    if ($unsub_res) {
+        while ($ur = $unsub_res->fetch_assoc()) $unsubscribed_staff[] = $ur;
     }
 }
 
 $rem_enabled_cfg       = get_system_setting($conn, 'reminder_enabled', '1') === '1';
 $rem_weekdays_cfg      = get_system_setting($conn, 'reminder_weekdays_only', '1') === '1';
 $rem_email_fb_cfg      = get_system_setting($conn, 'reminder_email_fallback', '0') === '1';
+$rem_onboard_cfg       = get_system_setting($conn, 'reminder_prompt_onboard', '1') === '1';
 $rem_clock_in_cfg      = get_system_setting($conn, 'reminder_clock_in_times', '08:00,08:15,08:30');
 $rem_clock_out_cfg     = get_system_setting($conn, 'reminder_clock_out_times', '17:05,17:15,17:30');
 $cron_secret_val       = defined('API_SECRET') ? API_SECRET : 'tds_cron_secret_2026';
@@ -695,6 +715,10 @@ $cron_trigger_url      = $hrmis_base_url . '/api/cron_attendance_reminders.php?k
                     <input type="checkbox" id="remEmailFbCfg" <?php echo $rem_email_fb_cfg ? 'checked' : ''; ?> style="width:17px; height:17px; accent-color:#dc2626;">
                     <span>Brevo Email Fallback</span>
                 </label>
+                <label style="display:flex; align-items:center; gap:8px; background:#fff; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; cursor:pointer; font-size:13px; font-weight:700;">
+                    <input type="checkbox" id="remOnboardCfg" <?php echo $rem_onboard_cfg ? 'checked' : ''; ?> style="width:17px; height:17px; accent-color:#059669;">
+                    <span>1-Tap Staff Onboarding Popup</span>
+                </label>
             </div>
 
             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:12px; margin-bottom:14px;">
@@ -767,6 +791,50 @@ $cron_trigger_url      = $hrmis_base_url . '/api/cron_attendance_reminders.php?k
                                 <?php endforeach; ?>
                             </tbody>
                         </table>
+                    <?php endif; ?>
+                </div>
+            </details>
+
+            <!-- Staff Who Have NOT Enabled Alarms Yet -->
+            <?php
+            $enabledStaffOnly = max(0, $total_active_staff - count($unsubscribed_staff));
+            $pctEnabled = $total_active_staff > 0 ? round(($enabledStaffOnly / $total_active_staff) * 100) : 0;
+            $waMessage = "Hello Team, please open the TDS Attendance App (" . $hrmis_base_url . ") on your phone today.\n\nWhen the green popup appears, tap 'TAP HERE TO TURN ON ALERTS' and tap 'Allow' so your phone automatically reminds you to clock in & clock out.\n\n(iPhone users: first open the link in Safari, tap Share -> Add to Home Screen, then open the app icon and tap Allow.)";
+            ?>
+            <details style="margin-top:10px; background:#fffbeb; border:1px solid #fde68a; border-radius:10px; padding:10px 14px;">
+                <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#92400e; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+                    <span>⚠️ Staff Not Yet Enabled (<?php echo count($unsubscribed_staff); ?> remaining &bull; <?php echo $enabledStaffOnly; ?>/<?php echo $total_active_staff; ?> active — <?php echo $pctEnabled; ?>%)</span>
+                </summary>
+                <div style="margin-top:10px;">
+                    <div style="background:#fff; border:1px solid #fde68a; border-radius:8px; padding:10px 12px; margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+                        <span style="font-size:12px; color:#78350f;">With <strong>1-Tap Staff Onboarding Popup</strong> enabled above, these staff will be guided automatically on their next login — or copy a quick WhatsApp message for remote branches:</span>
+                        <button type="button" onclick="copyTextValue(<?php echo htmlspecialchars(json_encode($waMessage), ENT_QUOTES, 'UTF-8'); ?>, 'WhatsApp broadcast message copied!', 'alarmSettingsToast')" class="backup-btn" style="background:#16a34a; border:none; cursor:pointer; padding:7px 12px; font-size:12px;">📋 Copy WhatsApp Reminder</button>
+                    </div>
+                    <?php if (empty($unsubscribed_staff)): ?>
+                        <div style="font-size:13px; font-weight:700; color:#047857; padding:8px 0;">🎉 Amazing! 100% of active staff have enabled background alarm notifications!</div>
+                    <?php else: ?>
+                        <div style="overflow-x:auto; max-height:280px; overflow-y:auto;">
+                            <table style="width:100%; border-collapse:collapse; font-size:12px; background:#fff; border-radius:8px; overflow:hidden;">
+                                <thead>
+                                    <tr style="background:#fef3c7; text-align:left; color:#92400e;">
+                                        <th style="padding:7px 8px;">#</th>
+                                        <th style="padding:7px 8px;">Staff Name</th>
+                                        <th style="padding:7px 8px;">Staff ID</th>
+                                        <th style="padding:7px 8px;">Branch</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($unsubscribed_staff as $uIdx => $us): ?>
+                                    <tr style="border-top:1px solid #fef3c7;">
+                                        <td style="padding:6px 8px; color:#92400e; font-weight:700;"><?php echo $uIdx + 1; ?></td>
+                                        <td style="padding:6px 8px; font-weight:700; color:#0f172a;"><?php echo htmlspecialchars($us['full_name'] ?: $us['staff_id']); ?></td>
+                                        <td style="padding:6px 8px; color:#475569;"><code><?php echo htmlspecialchars($us['staff_id']); ?></code></td>
+                                        <td style="padding:6px 8px; color:#475569;"><?php echo htmlspecialchars($us['branch'] ?: '—'); ?></td>
+                                    </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
                     <?php endif; ?>
                 </div>
             </details>
@@ -1057,6 +1125,7 @@ async function saveAlarmSchedule() {
             reminder_enabled: document.getElementById('remEnabledCfg').checked ? 1 : 0,
             reminder_weekdays_only: document.getElementById('remWeekdaysCfg').checked ? 1 : 0,
             reminder_email_fallback: document.getElementById('remEmailFbCfg').checked ? 1 : 0,
+            reminder_prompt_onboard: document.getElementById('remOnboardCfg').checked ? 1 : 0,
             reminder_clock_in_times: document.getElementById('remClockInTimes').value.trim(),
             reminder_clock_out_times: document.getElementById('remClockOutTimes').value.trim()
         });
