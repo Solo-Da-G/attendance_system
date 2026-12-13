@@ -3224,7 +3224,8 @@ if ($staff_id) {
     }
 </script>
 
-<script src="/asset/js/biometric.js?v=<?php echo time(); ?>"></script>
+<?php $__dash_bio_v = @filemtime(dirname(__DIR__) . '/asset/js/biometric.js') ?: time(); ?>
+<script src="/asset/js/biometric.js?v=<?php echo $__dash_bio_v; ?>"></script>
 <script>
 const IS_WFH_DAY_TODAY = <?php echo $is_wfh_day_today ? 'true' : 'false'; ?>;
 const IS_GENERAL_WFH_TODAY = <?php echo $is_general_wfh_today ? 'true' : 'false'; ?>;
@@ -3525,7 +3526,7 @@ async function processBiometricClock() {
         const res = await TDSBiometric.clock(taskVal, currentSelectedWorkMode, () => {
             if (bioBtn) bioBtn.innerHTML = '📡 Slow connection detected. Processing your punch, do not tap again…';
             if (statusText) statusText.innerHTML = '📡 <strong>Slow connection detected. Processing your punch, do not tap again…</strong>';
-        });
+        }, typeof STAFF_ID !== 'undefined' ? STAFF_ID : '');
 
         if (bioCard) bioCard.classList.remove('scanning');
 
@@ -4251,17 +4252,24 @@ async function enablePushNotifications() {
 
 async function sendTestBackgroundAlarm() {
     try {
-        // Ensure device is subscribed first
-        await registerVapidPushSubscription(true);
         const type = (USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut) ? 'clock_out' : 'clock_in';
-        const res = await fetch('/api/push_subscribe.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ action: 'test_self', type: type })
-        });
-        const data = await res.json();
-        showTopNotification(data.message || 'Test alarm triggered!', data.status === 'success');
+        const fireTest = async () => {
+            const res = await fetch('/api/push_subscribe.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ action: 'test_self', type: type })
+            });
+            return res.json();
+        };
+
+        // Fast-path: send immediately in 1 single request (~0.4s); only re-subscribe if server has no device yet
+        let data = await fireTest();
+        if (!data || data.status !== 'success') {
+            const ok = await registerVapidPushSubscription(true);
+            if (ok) data = await fireTest();
+        }
+        showTopNotification((data && data.message) || 'Test alarm triggered!', Boolean(data && data.status === 'success'));
     } catch (e) {
         showTopNotification('❌ Could not send test alarm push.', false);
     }

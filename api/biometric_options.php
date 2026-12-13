@@ -42,7 +42,7 @@ try {
                     $allowCredentials[] = [
                         "type" => "public-key",
                         "id" => $row['credential_id'],
-                        "transports" => ["internal", "hybrid"]
+                        "transports" => ["internal"]
                     ];
                 }
                 $stmt->close();
@@ -65,7 +65,7 @@ try {
                     $allowCredentials[] = [
                         "type" => "public-key",
                         "id" => $row['credential_id'],
-                        "transports" => ["internal", "hybrid"]
+                        "transports" => ["internal"]
                     ];
                 }
                 $stmt->close();
@@ -87,7 +87,7 @@ try {
                     $allowCredentials[] = [
                         "type" => "public-key",
                         "id" => $row['credential_id'],
-                        "transports" => ["internal", "hybrid"]
+                        "transports" => ["internal"]
                     ];
                 }
             }
@@ -205,7 +205,7 @@ if ($action === 'auth_options') {
         $allowCredentials[] = [
             "type" => "public-key",
             "id" => $row['credential_id'],
-            "transports" => ["internal", "hybrid"]
+            "transports" => ["internal"]
         ];
     }
     $stmt->close();

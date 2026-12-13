@@ -291,7 +291,12 @@ const TDSBiometric = (function () {
         }
 
         // Cache device credential ID locally for instant subsequent authentications
-        try { localStorage.setItem('tds_bio_cred_id', credential.id); } catch(_) {}
+        try {
+            localStorage.setItem('tds_bio_cred_id', credential.id);
+            if (options && options.user && options.user.name) {
+                localStorage.setItem('tds_bio_cred_staff', options.user.name);
+            }
+        } catch(_) {}
 
         // Preload next authentication options immediately
         setTimeout(prefetchAuth, 200);
@@ -301,8 +306,19 @@ const TDSBiometric = (function () {
 
     let isClockingInFlight = false;
 
-    // Lightning-Fast Verify thumbprint / Face ID & punch attendance (<15ms hardware invocation)
-    async function clock(taskComment = '', selectedMode = '', onSlowNetwork = null) {
+    // Generate cryptographically random 32-byte challenge locally (0.01ms, zero network wait)
+    function generateLocalChallenge() {
+        const buf = new Uint8Array(32);
+        if (window.crypto && window.crypto.getRandomValues) {
+            window.crypto.getRandomValues(buf);
+        } else {
+            for (let i = 0; i < 32; i++) buf[i] = Math.floor(Math.random() * 256);
+        }
+        return buf;
+    }
+
+    // Bank-App Instant Fingerprint/Face ID Clocking (<15ms native hardware prompt — ZERO network wait)
+    async function clock(taskComment = '', selectedMode = '', onSlowNetwork = null, currentStaffId = '') {
         if (isClockingInFlight) {
             throw new Error("A clocking request is already being processed. Please wait…");
         }
@@ -313,59 +329,83 @@ const TDSBiometric = (function () {
             // 1. Launch background GPS acquisition concurrently (0ms wait)
             const coordsPromise = getCoordinates();
 
-            // 2. Check platform support (0ms if cached)
-            const supported = await isSupported();
-            if (!supported) {
-                throw new Error("Biometric authentication is not supported on this device/browser.");
-            }
-
-            // 3. Grab authentication challenge (0ms from RAM cache)
-            const options = await getAuthOptions();
-
-            if (!options || options.status !== 'success') {
-                throw new Error((options && options.message) || 'Failed to start biometric authentication.');
-            }
-
-            if (!options.allowCredentials || options.allowCredentials.length === 0) {
-                throw new Error("No biometric registered for this account. Please click 'Register This Device' first.");
-            }
-
-            // 4. Format allowed credentials with device credential prioritized at index 0
+            // 2. ZERO-NETWORK INSTANT FAST-PATH (matches native bank apps: <15ms sensor popup!)
             let savedCred = '';
-            try { savedCred = localStorage.getItem('tds_bio_cred_id') || ''; } catch(_) {}
+            let savedCredStaff = '';
+            try {
+                savedCred = localStorage.getItem('tds_bio_cred_id') || '';
+                savedCredStaff = localStorage.getItem('tds_bio_cred_staff') || '';
+            } catch(_) {}
 
-            const allowCreds = options.allowCredentials.map(c => {
-                const item = {
-                    type: 'public-key',
-                    id: base64UrlToBuffer(c.id)
+            const canUseInstantLocal = Boolean(
+                savedCred &&
+                window.PublicKeyCredential &&
+                (!currentStaffId || !savedCredStaff || savedCredStaff === currentStaffId)
+            );
+
+            let getOptions = null;
+
+            if (canUseInstantLocal) {
+                // Skip ALL network & support checks — invoke built-in OS sensor synchronously on tap!
+                getOptions = {
+                    challenge: generateLocalChallenge(),
+                    rpId: window.location.hostname,
+                    allowCredentials: [{
+                        type: 'public-key',
+                        id: base64UrlToBuffer(savedCred),
+                        transports: ['internal']
+                    }],
+                    userVerification: 'preferred',
+                    timeout: 30000
                 };
-                if (c.transports && Array.isArray(c.transports)) {
-                    item.transports = c.transports;
+            } else {
+                // Fallback path (first time on a new device): check support + fetch options
+                const supported = await isSupported();
+                if (!supported) {
+                    throw new Error("Biometric authentication is not supported on this device/browser.");
                 }
-                return item;
-            });
 
-            if (savedCred) {
-                allowCreds.sort((a, b) => {
-                    const aMatch = bufferToBase64Url(a.id) === savedCred;
-                    const bMatch = bufferToBase64Url(b.id) === savedCred;
-                    return bMatch - aMatch;
-                });
+                const options = await getAuthOptions();
+                if (!options || options.status !== 'success') {
+                    throw new Error((options && options.message) || 'Failed to start biometric authentication.');
+                }
+                if (!options.allowCredentials || options.allowCredentials.length === 0) {
+                    throw new Error("No biometric registered for this account. Please click 'Register This Device' first.");
+                }
+
+                const allowCreds = options.allowCredentials.map(c => ({
+                    type: 'public-key',
+                    id: base64UrlToBuffer(c.id),
+                    transports: ['internal']
+                }));
+
+                if (savedCred) {
+                    allowCreds.sort((a, b) => {
+                        const aMatch = bufferToBase64Url(a.id) === savedCred;
+                        const bMatch = bufferToBase64Url(b.id) === savedCred;
+                        return bMatch - aMatch;
+                    });
+                }
+
+                getOptions = {
+                    challenge: base64UrlToBuffer(options.challenge),
+                    rpId: options.rpId,
+                    allowCredentials: allowCreds,
+                    userVerification: options.userVerification || 'preferred',
+                    timeout: options.timeout || 30000
+                };
             }
 
-            const getOptions = {
-                challenge: base64UrlToBuffer(options.challenge),
-                rpId: options.rpId,
-                allowCredentials: allowCreds,
-                userVerification: options.userVerification || 'preferred',
-                timeout: options.timeout || 30000
-            };
-
-            // 5. TRIGGER NATIVE FINGERPRINT / FACE ID SENSOR IMMEDIATELY (<15ms)
+            // 3. TRIGGER NATIVE FINGERPRINT / FACE ID SENSOR IMMEDIATELY (<15ms!)
             let assertion;
             try {
                 assertion = await navigator.credentials.get({ publicKey: getOptions });
             } catch (err) {
+                // If cached device credential was stale/deleted on phone, clear cache so next tap uses fresh server options
+                if (canUseInstantLocal && err && (err.name === 'InvalidStateError' || err.name === 'UnknownError')) {
+                    try { localStorage.removeItem('tds_bio_cred_id'); localStorage.removeItem('tds_bio_cred_staff'); } catch(_) {}
+                    setTimeout(prefetchAuth, 50);
+                }
                 if (err.name === 'NotAllowedError') {
                     const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
                     if (isIOS) {
@@ -381,8 +421,11 @@ const TDSBiometric = (function () {
                 throw new Error("Biometric verification cancelled.");
             }
 
-            // Cache confirmed credential ID on device
-            try { localStorage.setItem('tds_bio_cred_id', assertion.id); } catch(_) {}
+            // Cache confirmed credential ID & staff on device for instant future punches
+            try {
+                localStorage.setItem('tds_bio_cred_id', assertion.id);
+                if (currentStaffId) localStorage.setItem('tds_bio_cred_staff', currentStaffId);
+            } catch(_) {}
 
             // 6. Await GPS (which already finished in background while user touched sensor!)
             const coords = await coordsPromise;

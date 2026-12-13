@@ -1373,9 +1373,13 @@ body {
     </a>
 </section>
 
-<!-- Audio & Biometric Scripts -->
-<script src="/asset/js/attendance-audio.js?v=<?php echo time(); ?>"></script>
-<script src="/asset/js/biometric.js?v=<?php echo time(); ?>"></script>
+<!-- Audio & Biometric Scripts (cached cleanly via filemtime so mobile opens instantly) -->
+<?php
+$__idx_audio_v = @filemtime(dirname(__DIR__) . '/asset/js/attendance-audio.js') ?: time();
+$__idx_bio_v   = @filemtime(dirname(__DIR__) . '/asset/js/biometric.js') ?: time();
+?>
+<script src="/asset/js/attendance-audio.js?v=<?php echo $__idx_audio_v; ?>"></script>
+<script src="/asset/js/biometric.js?v=<?php echo $__idx_bio_v; ?>"></script>
 
 <script>
 // Smooth Motional Slide Controller
@@ -1511,74 +1515,106 @@ async function handleBiometricLogin() {
         if (!window.TDSBiometric) {
             throw new Error("Biometric module not ready. Please refresh the page.");
         }
-        const supported = await TDSBiometric.isSupported();
-        if (!supported) {
-            throw new Error("Your browser or device does not have a registered fingerprint/biometric sensor.");
-        }
 
-        // 1. Get login challenge & options (fast-track: use preloaded challenge for instant popup)
-        let options = null;
-        if (preloadedBioOptions && (!identifier || preloadedBioOptions.forIdentifier === identifier)) {
-            options = preloadedBioOptions;
-            preloadedBioOptions = null; // consume once
-        } else if (activePrefetchPromise) {
-            await activePrefetchPromise;
+        // ZERO-NETWORK BANK-APP FAST-PATH (<15ms sensor popup!)
+        let savedCred = '';
+        let savedStaffId = '';
+        try {
+            savedCred = localStorage.getItem('tds_bio_cred_id') || '';
+            savedStaffId = localStorage.getItem('tds_saved_staff_id') || '';
+        } catch(_) {}
+
+        const canUseInstantLocal = Boolean(
+            savedCred &&
+            window.PublicKeyCredential &&
+            (!identifier || !savedStaffId || identifier.toLowerCase() === savedStaffId.toLowerCase())
+        );
+
+        let getOptions = null;
+
+        if (canUseInstantLocal) {
+            // Skip ALL network requests — open native OS fingerprint / Face ID sensor IMMEDIATELY!
+            const localChallenge = new Uint8Array(32);
+            if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(localChallenge);
+            getOptions = {
+                challenge: localChallenge,
+                rpId: window.location.hostname,
+                allowCredentials: [{
+                    type: 'public-key',
+                    id: TDSBiometric.base64UrlToBuffer(savedCred),
+                    transports: ['internal']
+                }],
+                userVerification: 'preferred',
+                timeout: 30000
+            };
+        } else {
+            const supported = await TDSBiometric.isSupported();
+            if (!supported) {
+                throw new Error("Your browser or device does not have a registered fingerprint/biometric sensor.");
+            }
+
+            // 1. Get login challenge & options (fallback for brand-new browser or different staff ID)
+            let options = null;
             if (preloadedBioOptions && (!identifier || preloadedBioOptions.forIdentifier === identifier)) {
                 options = preloadedBioOptions;
                 preloadedBioOptions = null;
+            } else if (activePrefetchPromise) {
+                await activePrefetchPromise;
+                if (preloadedBioOptions && (!identifier || preloadedBioOptions.forIdentifier === identifier)) {
+                    options = preloadedBioOptions;
+                    preloadedBioOptions = null;
+                }
             }
-        }
 
-        if (!options) {
-            let savedCred = '';
-            try { savedCred = localStorage.getItem('tds_bio_cred_id') || ''; } catch(_) {}
-            let optUrl = '/api/biometric_options.php?action=login_options';
-            if (identifier) optUrl += '&identifier=' + encodeURIComponent(identifier);
-            if (savedCred) optUrl += '&device_cred=' + encodeURIComponent(savedCred);
+            if (!options) {
+                let optUrl = '/api/biometric_options.php?action=login_options';
+                if (identifier) optUrl += '&identifier=' + encodeURIComponent(identifier);
+                if (savedCred) optUrl += '&device_cred=' + encodeURIComponent(savedCred);
 
-            const optRes = await fetch(optUrl);
-            const optText = await optRes.text();
-            try {
-                options = JSON.parse(optText);
-            } catch (e) {
-                console.error("Options response not JSON:", optText);
-                throw new Error("Could not initialize fingerprint scanner. Please sign in with password.");
+                const optRes = await fetch(optUrl);
+                const optText = await optRes.text();
+                try {
+                    options = JSON.parse(optText);
+                } catch (e) {
+                    console.error("Options response not JSON:", optText);
+                    throw new Error("Could not initialize fingerprint scanner. Please sign in with password.");
+                }
             }
+
+            if (!options || options.status !== 'success') {
+                throw new Error((options && options.message) ? options.message : 'Could not start biometric authentication.');
+            }
+
+            const allowCreds = (options.allowCredentials || []).map(c => ({
+                type: 'public-key',
+                id: TDSBiometric.base64UrlToBuffer(c.id),
+                transports: ['internal']
+            }));
+
+            if (savedCred) {
+                allowCreds.sort((a, b) => {
+                    const aMatch = TDSBiometric.bufferToBase64Url(a.id) === savedCred;
+                    const bMatch = TDSBiometric.bufferToBase64Url(b.id) === savedCred;
+                    return bMatch - aMatch;
+                });
+            }
+
+            getOptions = {
+                challenge: TDSBiometric.base64UrlToBuffer(options.challenge),
+                rpId: options.rpId,
+                allowCredentials: allowCreds,
+                userVerification: options.userVerification || 'preferred',
+                timeout: options.timeout || 30000
+            };
         }
-
-        if (!options || options.status !== 'success') {
-            throw new Error((options && options.message) ? options.message : 'Could not start biometric authentication.');
-        }
-
-        let savedCred = '';
-        try { savedCred = localStorage.getItem('tds_bio_cred_id') || ''; } catch(_) {}
-
-        const allowCreds = (options.allowCredentials || []).map(c => ({
-            type: 'public-key',
-            id: TDSBiometric.base64UrlToBuffer(c.id),
-            transports: c.transports
-        }));
-
-        if (savedCred) {
-            allowCreds.sort((a, b) => {
-                const aMatch = TDSBiometric.bufferToBase64Url(a.id) === savedCred;
-                const bMatch = TDSBiometric.bufferToBase64Url(b.id) === savedCred;
-                return bMatch - aMatch;
-            });
-        }
-
-        const getOptions = {
-            challenge: TDSBiometric.base64UrlToBuffer(options.challenge),
-            rpId: options.rpId,
-            allowCredentials: allowCreds,
-            userVerification: options.userVerification || 'preferred',
-            timeout: options.timeout || 30000
-        };
 
         let assertion;
         try {
             assertion = await navigator.credentials.get({ publicKey: getOptions });
         } catch (authErr) {
+            if (canUseInstantLocal && authErr && (authErr.name === 'InvalidStateError' || authErr.name === 'UnknownError')) {
+                try { localStorage.removeItem('tds_bio_cred_id'); } catch(_) {}
+            }
             if (authErr.name === 'NotAllowedError') {
                 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
                 if (isIOS) {
@@ -1630,12 +1666,15 @@ async function handleBiometricLogin() {
                 fb.innerHTML = '✅ ' + result.message;
             }
             if (result.staff_id) {
-                try { localStorage.setItem('tds_saved_staff_id', result.staff_id); } catch (e) {}
+                try {
+                    localStorage.setItem('tds_saved_staff_id', result.staff_id);
+                    localStorage.setItem('tds_bio_cred_staff', result.staff_id);
+                } catch (e) {}
             }
             try { localStorage.setItem('tds_bio_cred_id', assertion.id); } catch (e) {}
             setTimeout(() => {
                 window.location.href = result.redirect || 'dashboard.php';
-            }, 200);
+            }, 80);
         } else {
             throw new Error((result && result.message) ? result.message : 'Biometric verification rejected.');
         }
