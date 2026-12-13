@@ -7,6 +7,11 @@
 
 include(__DIR__ . "/includes/config.php");
 
+if (!isset($_SESSION['role']) || !in_array($_SESSION['role'], ['admin', 'super_admin'], true)) {
+    http_response_code(403);
+    die("403 Forbidden — Admin authentication required.");
+}
+
 echo "<h2>🛠️ Geofencing Database Setup</h2>";
 echo "<pre>";
 

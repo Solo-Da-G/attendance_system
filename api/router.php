@@ -22,6 +22,24 @@ if (strpos($page, 'api/') === 0) {
     $page = substr($page, 4);
 }
 
+// Block direct web access to internal directories and sensitive debug/test utilities
+$blockedPrefixes = ['includes/', 'lib/'];
+$blockedPages    = ['debug', 'debug_test', 'test', 'session_test', 'generate_hash'];
+foreach ($blockedPrefixes as $bp) {
+    if (stripos($page, $bp) === 0) {
+        ob_end_clean();
+        http_response_code(403);
+        echo '403 Forbidden';
+        exit;
+    }
+}
+if (in_array(strtolower($page), $blockedPages, true)) {
+    ob_end_clean();
+    http_response_code(403);
+    echo '403 Forbidden';
+    exit;
+}
+
 // Route Open HRMIS REST API v1 paths (/api/v1/... or /v1/...)
 if ($page === 'v1' || strpos($page, 'v1/') === 0) {
     $_GET['endpoint'] = $page === 'v1' ? 'health' : substr($page, 3);

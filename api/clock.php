@@ -9,7 +9,15 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
-$staff_id = $_POST['staff_id'] ?? '';
+// Require authenticated session (prevents unauthenticated forged clock-ins)
+$isAdmin = isset($_SESSION['role']) && in_array($_SESSION['role'], ['admin', 'super_admin'], true);
+if (empty($_SESSION['staff_id']) && !$isAdmin) {
+    http_response_code(401);
+    echo json_encode(["status" => "error", "message" => "Unauthorized. Please sign in first."]);
+    exit;
+}
+
+$staff_id = $isAdmin ? trim((string)($_POST['staff_id'] ?? '')) : (string)$_SESSION['staff_id'];
 date_default_timezone_set("Africa/Lagos");
 $current_time = date("Y-m-d H:i:s");
 $today = date("Y-m-d");

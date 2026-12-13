@@ -1,6 +1,9 @@
 <?php
-ini_set('display_errors', 1);
-error_reporting(E_ALL);
+include(__DIR__ . "/includes/config.php");
+if (!isset($_SESSION['role']) || !in_array($_SESSION['role'], ['admin', 'super_admin'], true)) {
+    http_response_code(403);
+    die("403 Forbidden — Admin authentication required.");
+}
 
 echo "<h2>Debug Mode</h2>";
 
@@ -17,9 +20,6 @@ if (file_exists(__DIR__ . "/includes/config.php")) {
 } else {
     echo "❌ includes/config.php MISSING<br>";
 }
-
-// 2. Try DB Connection
-include(__DIR__ . "/includes/config.php");
 
 if (isset($conn) && $conn->ping()) {
     echo "✅ Database Connection OK<br>";

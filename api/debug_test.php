@@ -1,4 +1,3 @@
 <?php
-echo "PHP is working on Vercel!";
-phpinfo();
-?>
+http_response_code(403);
+exit('403 Forbidden — Debug endpoint disabled in production.');
