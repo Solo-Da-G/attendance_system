@@ -462,6 +462,10 @@ const TDSBiometric = (function () {
 
             const clockResult = await clockResp.json();
             if (clockResult.status !== 'success' && clockResult.status !== 'warning') {
+                // Auto-clear stale cached device credential if server no longer recognizes it
+                if (clockResult && typeof clockResult.message === 'string' && /unrecognized|register your fingerprint/i.test(clockResult.message)) {
+                    try { localStorage.removeItem('tds_bio_cred_id'); localStorage.removeItem('tds_bio_cred_staff'); } catch(_) {}
+                }
                 throw new Error(clockResult.message || 'Clocking rejected by server.');
             }
 
@@ -472,21 +476,34 @@ const TDSBiometric = (function () {
         }
     }
 
-    // Auto pre-warm support, GPS, and challenges as soon as script runs
+    // Auto pre-warm ONLY on authenticated pages (never fire wasted auth calls or GPS prompts on login page!)
     if (typeof window !== 'undefined') {
+        const isLoginPage = /(^\/$|index\.php$)/i.test(window.location.pathname || '/');
         const warmUpAll = () => {
             isSupported();
+            if (isLoginPage) return;
             warmupGps();
-            prefetchAuth();
+            // Skip auth_options prefetch if device credential is already cached locally (zero-network instant path)
+            let hasLocalCred = false;
+            try { hasLocalCred = Boolean(localStorage.getItem('tds_bio_cred_id')); } catch (_) {}
+            if (!hasLocalCred) {
+                prefetchAuth();
+            }
             prefetchRegister();
         };
 
         setTimeout(warmUpAll, 80);
 
-        // Continuous banking-app keep-warm: refresh challenge every 90 seconds
-        setInterval(prefetchAuth, 90000);
+        if (!isLoginPage) {
+            // Keep challenge warm only when local credential isn't cached yet
+            setInterval(() => {
+                let hasLocalCred = false;
+                try { hasLocalCred = Boolean(localStorage.getItem('tds_bio_cred_id')); } catch (_) {}
+                if (!hasLocalCred) prefetchAuth();
+            }, 90000);
+        }
 
-        // Immediate refresh when user re-focuses tab or app
+        // Immediate GPS/support refresh when user re-focuses tab or app
         window.addEventListener('focus', warmUpAll);
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') warmUpAll();

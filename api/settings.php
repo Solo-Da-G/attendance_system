@@ -158,7 +158,7 @@ if (db_has_table($conn, 'push_subscriptions')) {
 
 $rem_enabled_cfg       = get_system_setting($conn, 'reminder_enabled', '1') === '1';
 $rem_weekdays_cfg      = get_system_setting($conn, 'reminder_weekdays_only', '1') === '1';
-$rem_email_fb_cfg      = get_system_setting($conn, 'reminder_email_fallback', '1') === '1';
+$rem_email_fb_cfg      = get_system_setting($conn, 'reminder_email_fallback', '0') === '1';
 $rem_clock_in_cfg      = get_system_setting($conn, 'reminder_clock_in_times', '08:00,08:15,08:30');
 $rem_clock_out_cfg     = get_system_setting($conn, 'reminder_clock_out_times', '17:05,17:15,17:30');
 $cron_secret_val       = defined('API_SECRET') ? API_SECRET : 'tds_cron_secret_2026';

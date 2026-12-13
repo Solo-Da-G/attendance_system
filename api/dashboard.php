@@ -4134,6 +4134,19 @@ async function registerVapidPushSubscription(silent = false) {
         return false;
     }
 
+    // Avoid duplicate concurrent sync with sidebar.php on silent page loads
+    if (silent) {
+        if (window.__tdsPushSyncInFlight) {
+            await window.__tdsPushSyncInFlight;
+            return true;
+        }
+        try {
+            const lastSync = parseInt(sessionStorage.getItem('tds_push_last_sync') || '0', 10);
+            if (Date.now() - lastSync < 60000) return true;
+        } catch (_) {}
+    }
+
+    const runner = (async () => {
     try {
         // 1. Fetch real VAPID P-256 public key from server
         const keyRes = await fetch('/api/push_subscribe.php?action=vapid_public_key', { credentials: 'include' });
@@ -4194,6 +4207,7 @@ async function registerVapidPushSubscription(silent = false) {
             });
             const saveData = await saveRes.json();
             if (saveData && saveData.status === 'success') {
+                try { sessionStorage.setItem('tds_push_last_sync', String(Date.now())); } catch (_) {}
                 const activeBar = document.getElementById('webPushActiveBar');
                 if (activeBar) activeBar.style.display = 'flex';
                 if (!silent) showTopNotification(saveData.message || "🔔 Background Alarm Alerts enabled on this device!", true);
@@ -4205,6 +4219,13 @@ async function registerVapidPushSubscription(silent = false) {
         if (!silent) showTopNotification("⚠️ Alarm push setup failed: " + (e.message || 'Check browser notification settings'), false);
     }
     return false;
+    })();
+    window.__tdsPushSyncInFlight = runner;
+    try {
+        return await runner;
+    } finally {
+        if (window.__tdsPushSyncInFlight === runner) window.__tdsPushSyncInFlight = null;
+    }
 }
 
 async function initPushNotificationBanner() {

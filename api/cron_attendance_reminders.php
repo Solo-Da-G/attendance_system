@@ -64,7 +64,7 @@ $nowMinutes   = ((int)date('H')) * 60 + (int)date('i');
 
 $reminderEnabled = get_system_setting($conn, 'reminder_enabled', '1') === '1';
 $weekdaysOnly    = get_system_setting($conn, 'reminder_weekdays_only', '1') === '1';
-$emailFallback   = get_system_setting($conn, 'reminder_email_fallback', '1') === '1';
+$emailFallback   = get_system_setting($conn, 'reminder_email_fallback', '0') === '1';
 
 if (!$force && !$reminderEnabled) {
     echo json_encode(['status' => 'skipped', 'message' => 'Attendance reminders are disabled in Admin Settings.']);

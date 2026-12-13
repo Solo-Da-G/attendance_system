@@ -649,44 +649,60 @@ $user_role_label = $is_admin ? 'Administrator' : 'Staff Employee';
 
         const syncBackgroundPushIfAllowed = async (reg) => {
             if (!('Notification' in window) || Notification.permission !== 'granted' || !('PushManager' in window)) return;
+            // Deduplicate concurrent sync calls across sidebar.php and dashboard.php
+            if (window.__tdsPushSyncInFlight) return window.__tdsPushSyncInFlight;
             try {
-                const keyRes = await fetch('/api/push_subscribe.php?action=vapid_public_key', { credentials: 'include' });
-                if (!keyRes.ok) return;
-                const keyData = await keyRes.json();
-                if (!keyData || keyData.status !== 'success' || !keyData.public_key) return;
+                const lastSync = parseInt(sessionStorage.getItem('tds_push_last_sync') || '0', 10);
+                if (Date.now() - lastSync < 60000) return;
+            } catch (_) {}
 
-                const appServerKey = b64UrlToUint8(keyData.public_key);
-                const readyReg = reg || await navigator.serviceWorker.ready;
-                let sub = await readyReg.pushManager.getSubscription();
-                if (sub) {
-                    const existingKey = sub.options && sub.options.applicationServerKey;
-                    let same = false;
-                    if (existingKey) {
-                        const existingArr = new Uint8Array(existingKey);
-                        if (existingArr.length === appServerKey.length) {
-                            same = existingArr.every((v, i) => v === appServerKey[i]);
+            window.__tdsPushSyncInFlight = (async () => {
+                try {
+                    const keyRes = await fetch('/api/push_subscribe.php?action=vapid_public_key', { credentials: 'include' });
+                    if (!keyRes.ok) return;
+                    const keyData = await keyRes.json();
+                    if (!keyData || keyData.status !== 'success' || !keyData.public_key) return;
+
+                    const appServerKey = b64UrlToUint8(keyData.public_key);
+                    const readyReg = reg || await navigator.serviceWorker.ready;
+                    let sub = await readyReg.pushManager.getSubscription();
+                    if (sub) {
+                        const existingKey = sub.options && sub.options.applicationServerKey;
+                        let same = false;
+                        if (existingKey) {
+                            const existingArr = new Uint8Array(existingKey);
+                            if (existingArr.length === appServerKey.length) {
+                                same = existingArr.every((v, i) => v === appServerKey[i]);
+                            }
+                        }
+                        if (!same) {
+                            try { await sub.unsubscribe(); } catch (_) {}
+                            sub = null;
                         }
                     }
-                    if (!same) {
-                        try { await sub.unsubscribe(); } catch (_) {}
-                        sub = null;
+                    if (!sub) {
+                        sub = await readyReg.pushManager.subscribe({
+                            userVisibleOnly: true,
+                            applicationServerKey: appServerKey
+                        });
                     }
+                    if (sub) {
+                        const saveRes = await fetch('/api/push_subscribe.php', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            credentials: 'include',
+                            body: JSON.stringify({ action: 'subscribe', subscription: sub.toJSON ? sub.toJSON() : sub })
+                        });
+                        if (saveRes.ok) {
+                            try { sessionStorage.setItem('tds_push_last_sync', String(Date.now())); } catch (_) {}
+                        }
+                    }
+                } catch (_) {
+                } finally {
+                    window.__tdsPushSyncInFlight = null;
                 }
-                if (!sub) {
-                    sub = await readyReg.pushManager.subscribe({
-                        userVisibleOnly: true,
-                        applicationServerKey: appServerKey
-                    });
-                }
-                if (sub) {
-                    await fetch('/api/push_subscribe.php', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        credentials: 'include',
-                        body: JSON.stringify({ action: 'subscribe', subscription: sub.toJSON ? sub.toJSON() : sub })
-                    });
-                }
-            } catch (_) {}
+            })();
+            return window.__tdsPushSyncInFlight;
         };
 
         const registerSW = () => {
@@ -710,6 +726,7 @@ $user_role_label = $is_admin ? 'Administrator' : 'Staff Employee';
         document.addEventListener('click', (e) => {
             const link = e.target && e.target.closest ? e.target.closest('a[href*="logout.php"]') : null;
             if (!link || !('PushManager' in window)) return;
+            try { sessionStorage.removeItem('tds_push_last_sync'); } catch (_) {}
             navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => {
                 if (sub && sub.endpoint) {
                     fetch('/api/push_subscribe.php', {

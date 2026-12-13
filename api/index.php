@@ -1431,11 +1431,16 @@ async function prefetchBiometricOptions(targetId) {
     return activePrefetchPromise;
 }
 
-// Kick off early pre-fetch immediately
+// Kick off early pre-fetch ONLY when device has no local credential cached yet (cached devices launch in 0ms!)
+const initLoginBioPrefetch = () => {
+    let hasLocalCred = false;
+    try { hasLocalCred = Boolean(localStorage.getItem('tds_bio_cred_id')); } catch (_) {}
+    if (!hasLocalCred) prefetchBiometricOptions();
+};
 if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => prefetchBiometricOptions());
+    document.addEventListener('DOMContentLoaded', initLoginBioPrefetch);
 } else {
-    prefetchBiometricOptions();
+    initLoginBioPrefetch();
 }
 
 // Automated Vertical Motional Slide on Entry & Local Storage Staff ID recall
@@ -1676,6 +1681,9 @@ async function handleBiometricLogin() {
                 window.location.href = result.redirect || 'dashboard.php';
             }, 80);
         } else {
+            if (result && typeof result.message === 'string' && /unrecognized|register your device/i.test(result.message)) {
+                try { localStorage.removeItem('tds_bio_cred_id'); localStorage.removeItem('tds_bio_cred_staff'); } catch (_) {}
+            }
             throw new Error((result && result.message) ? result.message : 'Biometric verification rejected.');
         }
     } catch (err) {

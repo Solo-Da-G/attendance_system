@@ -397,6 +397,7 @@ class TDSWebPush
      */
     public static function sendBatchToStaffIds(mysqli $conn, array $staffIds, array $payload, array $options = []): array
     {
+        $staffIds = array_values(array_unique(array_filter($staffIds, fn($s) => is_string($s) && $s !== '')));
         $summary = [];
         foreach ($staffIds as $sid) {
             $summary[$sid] = ['devices' => 0, 'sent' => 0, 'failed' => 0, 'errors' => []];
@@ -489,7 +490,9 @@ class TDSWebPush
             do {
                 $status = curl_multi_exec($mh, $active);
                 if ($active) {
-                    curl_multi_select($mh, 0.5);
+                    if (curl_multi_select($mh, 0.5) === -1) {
+                        usleep(10000);
+                    }
                 }
             } while ($active && $status === CURLM_OK);
 
