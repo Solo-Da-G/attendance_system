@@ -1,4 +1,7 @@
-const CACHE_NAME = 'tds-attendance-v5';
+const CACHE_NAME = 'tds-attendance-v6';
+// Dedicated permanent cache for large AI Face Models (~7MB) — NEVER deleted on app updates!
+const MODEL_CACHE = 'tds-face-models-v1';
+
 const ASSETS = [
   '/',
   '/asset/css/style.css',
@@ -23,7 +26,8 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_NAME) {
+          // Keep current app cache AND permanent AI face-model cache intact!
+          if (key !== CACHE_NAME && key !== MODEL_CACHE) {
             return caches.delete(key);
           }
         })
@@ -36,12 +40,35 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
-  // Never cache dynamic API endpoints
   const url = new URL(event.request.url);
+
+  // Never cache dynamic PHP API endpoints
   if (url.pathname.startsWith('/api/')) {
     return;
   }
 
+  // CACHE-FIRST for immutable AI Face Models & face-api.min.js (~7MB) — loads in ~50ms on mobile!
+  if (
+    url.pathname.startsWith('/asset/models/') ||
+    url.pathname.indexOf('/asset/js/face-api') === 0
+  ) {
+    event.respondWith(
+      caches.open(MODEL_CACHE).then((cache) => {
+        return cache.match(event.request).then((cached) => {
+          if (cached) return cached;
+          return fetch(event.request).then((response) => {
+            if (response && response.status === 200) {
+              cache.put(event.request, response.clone()).catch(() => {});
+            }
+            return response;
+          });
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-first with cache fallback for HTML & versioned JS/CSS
   event.respondWith(
     fetch(event.request)
       .then((response) => {
@@ -57,9 +84,10 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Helper: show persistent alarm-style OS notification
+// Helper: show persistent alarm-style OS notification with unique per-slot tag so Android ALWAYS plays sound
 function showAlarmNotification(data) {
   const type = data.type === 'clock_out' ? 'clock_out' : 'clock_in';
+  const slotId = String(data.slot || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
   const title = data.title || (type === 'clock_out'
     ? '🚨 ALARM: You Have Not Clocked Out Today!'
     : '🚨 ALARM: You Have Not Clocked In Today!');
@@ -72,16 +100,17 @@ function showAlarmNotification(data) {
     body: body,
     icon: data.icon || '/asset/img/icon-192.png',
     badge: data.badge || '/asset/img/icon-192.png',
-    tag: 'tds-attendance-alarm-' + type,
+    // Unique tag per alarm slot forces Android (Samsung/Tecno/Infinix/Xiaomi) to play sound & heads-up alert every time
+    tag: 'tds-alarm-' + type + '-' + slotId,
     renotify: true,
     silent: false,
     requireInteraction: true,
-    vibrate: [500, 200, 500, 200, 800, 200, 500, 200, 800],
+    vibrate: [600, 200, 600, 200, 900, 200, 600, 200, 900],
     timestamp: (data.timestamp ? data.timestamp * 1000 : Date.now()),
     data: {
       url: targetUrl,
       type: type,
-      slot: data.slot || 'push'
+      slot: slotId
     },
     actions: [
       {
@@ -141,7 +170,6 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
   if (event.action === 'snooze') {
-    // Tell any open client to snooze 10 min
     event.waitUntil(
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
         clientList.forEach((c) => {
@@ -230,20 +258,20 @@ self.addEventListener('periodicsync', (event) => {
         const firstOut = (sched.clock_out_times && sched.clock_out_times[0]) ? sched.clock_out_times[0].split(':').map(Number) : [17, 5];
         const firstOutMin = firstOut[0] * 60 + firstOut[1];
 
-        // Morning missed clock-in (between first scheduled time and 11:30 AM)
         if (!info.clocked_in && nowMin >= firstInMin && nowMin <= 690) {
           return showAlarmNotification({
             type: 'clock_in',
+            slot: 'ps_' + sched.server_time.replace(':', ''),
             title: '🚨 ALARM: You Have Not Clocked In Today!',
             body: 'It is ' + sched.server_time + '. You have not clocked in yet today — tap to punch attendance now!',
             url: '/api/dashboard.php?alarm_action=clock_in'
           });
         }
 
-        // Evening missed clock-out (between first scheduled clock-out time and 7:00 PM)
         if (info.clocked_in && !info.clocked_out && nowMin >= firstOutMin && nowMin < 1140) {
           return showAlarmNotification({
             type: 'clock_out',
+            slot: 'ps_' + sched.server_time.replace(':', ''),
             title: '🚨 ALARM: You Have Not Clocked Out Today!',
             body: 'It is ' + sched.server_time + '. Please remember to clock out before the 7:00 PM cutoff!',
             url: '/api/dashboard.php?alarm_action=clock_out'

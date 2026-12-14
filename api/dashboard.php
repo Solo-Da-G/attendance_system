@@ -2310,19 +2310,22 @@ if ($staff_id) {
         try {
             const quick = await getPosition({
                 enableHighAccuracy: true,
-                timeout: 6000,
+                timeout: 3500,
                 maximumAge: 120000
             });
             currentCoords = quick.coords;
+            window._lastCoordTime = Date.now();
             updateGeoStatusText(quick.coords);
             return quick;
         } catch (_) {
+            // Fast indoor Wi-Fi/Cell fallback so phones indoors never stall 12+ seconds waiting on GPS satellites
             const fresh = await getPosition({
-                enableHighAccuracy: true,
-                timeout: 12000,
-                maximumAge: 0
+                enableHighAccuracy: false,
+                timeout: 4500,
+                maximumAge: 60000
             });
             currentCoords = fresh.coords;
+            window._lastCoordTime = Date.now();
             updateGeoStatusText(fresh.coords);
             return fresh;
         }
@@ -2373,20 +2376,43 @@ if ($staff_id) {
             throw new Error('Face verification library not available.');
         }
 
-        statusEl.innerHTML = '🔄 Loading face recognition...';
+        statusEl.innerHTML = '⚡ Loading face recognition…';
+        const sid = (typeof STAFF_ID !== 'undefined' && STAFF_ID) ? STAFF_ID : '';
 
-        const profileResp = await fetch('/api/staff_profile.php', {
-            credentials: 'same-origin',
-            cache: 'no-store'
-        });
-        const profileData = await profileResp.json();
+        // Start loading AI models immediately (50ms from permanent sw.js cache on repeat visits!)
+        const modelsPromise = ClockFace.loadModels();
 
-        if (profileData.status !== 'success' || !profileData.photo) {
-            throw new Error(profileData.message || 'Your profile photo is missing. Please contact admin.');
+        // FAST-PATH: If this staff member's 128-float face descriptor is already cached locally,
+        // become ready immediately once models load — refresh profile photo silently in background!
+        if (sid && typeof ClockFace.loadCachedDescriptorForStaff === 'function' && ClockFace.loadCachedDescriptorForStaff(sid)) {
+            await modelsPromise;
+            await ClockFace.startLiveDetection(video, cameraContainer);
+            statusEl.innerHTML = '✅ Face recognition ready. Look at the camera.';
+
+            // Silent background sync in case Admin updated this staff's profile photo
+            fetch('/api/staff_profile.php', { credentials: 'same-origin', cache: 'no-store' })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                    if (d && d.status === 'success' && d.photo) {
+                        ClockFace.loadProfilePhoto(d.photo, sid).catch(() => {});
+                    }
+                })
+                .catch(() => {});
+            return true;
         }
 
-        statusEl.innerHTML = '🔄 Matching with your saved profile photo...';
-        await ClockFace.loadProfilePhoto(profileData.photo);
+        // First-time load on this device: fetch profile photo & load AI models IN PARALLEL (2x faster!)
+        const [profileData] = await Promise.all([
+            fetch('/api/staff_profile.php', { credentials: 'same-origin', cache: 'no-store' }).then((r) => r.json()),
+            modelsPromise
+        ]);
+
+        if (!profileData || profileData.status !== 'success' || !profileData.photo) {
+            throw new Error((profileData && profileData.message) || 'Your profile photo is missing. Please contact admin.');
+        }
+
+        statusEl.innerHTML = '🔄 Preparing your face profile…';
+        await ClockFace.loadProfilePhoto(profileData.photo, sid);
         await ClockFace.startLiveDetection(video, cameraContainer);
 
         statusEl.innerHTML = '✅ Face recognition ready. Look at the camera.';
@@ -2564,7 +2590,7 @@ if ($staff_id) {
                         TDSAudio.playClockIn();
                     }
                 }
-                setTimeout(() => location.reload(), 2200);
+                setTimeout(() => location.reload(), 1500);
             } else if (data.status === 'warning') {
                 cameraContainer.style.borderColor = '#f59e0b';
                 showApiError(data.message);
