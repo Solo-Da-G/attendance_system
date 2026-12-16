@@ -129,20 +129,36 @@ class AlarmWakeActivity : AppCompatActivity() {
         handler.postDelayed(autoStopRunnable, 60_000L)
     }
 
+    private val repeatPlaybackRunnable = Runnable {
+        try {
+            mediaPlayer?.let { mp ->
+                if (!mp.isPlaying) {
+                    mp.seekTo(0)
+                    mp.start()
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun startSirenAndVibration() {
         try {
-            val afd = resources.openRawResourceFd(R.raw.tds_alarm_ringtone)
+            val rawRes = if (alarmType == "clock_out") R.raw.tds_alarm_clock_out else R.raw.tds_alarm_clock_in
+            val afd = resources.openRawResourceFd(rawRes)
             mediaPlayer = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
                 setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 afd.close()
-                isLooping = true
+                isLooping = false
                 setVolume(1.0f, 1.0f)
+                setOnCompletionListener {
+                    // Brief polite 2-second breath before repeating the spoken voice reminder
+                    handler.postDelayed(repeatPlaybackRunnable, 2000L)
+                }
                 prepare()
                 start()
             }
@@ -156,7 +172,7 @@ class AlarmWakeActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
-            val pattern = longArrayOf(0, 700, 250, 700, 250, 1000, 500)
+            val pattern = longArrayOf(0, 450, 250, 450, 1400)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
             } else {
@@ -168,6 +184,7 @@ class AlarmWakeActivity : AppCompatActivity() {
 
     private fun stopSirenAndVibration() {
         handler.removeCallbacks(autoStopRunnable)
+        handler.removeCallbacks(repeatPlaybackRunnable)
         try {
             mediaPlayer?.stop()
             mediaPlayer?.release()

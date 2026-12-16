@@ -13,7 +13,7 @@ on:
       - main
     paths:
       - 'android-app/**'
-      - 'asset/audio/tds-alarm-ringtone.wav'
+      - 'asset/audio/**'
       - '.github/workflows/build-apk.yml'
 
 permissions:
@@ -39,6 +39,8 @@ jobs:
           mkdir -p android-app/app/src/main/res/mipmap-xxxhdpi
           mkdir -p android-app/app/src/main/res/drawable
           cp -f asset/audio/tds-alarm-ringtone.wav android-app/app/src/main/res/raw/tds_alarm_ringtone.wav
+          cp -f asset/audio/tds-alarm-clock-in.wav android-app/app/src/main/res/raw/tds_alarm_clock_in.wav
+          cp -f asset/audio/tds-alarm-clock-out.wav android-app/app/src/main/res/raw/tds_alarm_clock_out.wav
           cp -f asset/img/icon-512.png android-app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
           cp -f asset/img/notif-badge-96.png android-app/app/src/main/res/drawable/ic_notif_bell.png
 

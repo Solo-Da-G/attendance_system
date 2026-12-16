@@ -8,7 +8,8 @@ if (isset($_GET['tds_apk']) && $_GET['tds_apk'] === '2') {
 
 // Redirect to login if not authenticated
 if (!isset($_SESSION['admin_id']) && !isset($_SESSION['staff_id'])) {
-    header("Location: index.php");
+    $loginTarget = !empty($_SESSION['tds_apk_v2']) ? 'index.php?tds_apk=2' : 'index.php';
+    header("Location: " . $loginTarget);
     exit;
 }
 
@@ -2214,15 +2215,16 @@ if ($staff_id) {
               </p>
           </div>
 
-          <!-- Step 1: Download & Preview Loud Alarm Tone -->
+          <!-- Step 1: Download & Preview Pleasant Voice Alarm Tone -->
           <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:14px; padding:12px 14px; margin-bottom:12px;">
-              <div style="font-size:13px; font-weight:800; color:#9a3412; margin-bottom:6px;">Step 1: Get the Loud 6-Second TDS Alarm Tone</div>
+              <div style="font-size:13px; font-weight:800; color:#9a3412; margin-bottom:6px;">Step 1: Get the Pleasant Voice Attendance Tone</div>
+              <div style="font-size:11.8px; color:#7c2d12; margin-bottom:8px;">Soft bell chime + clear spoken voice: <em>&ldquo;Attention please, TDS Attendance reminder...&rdquo;</em></div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                  <a href="/asset/audio/tds-alarm-ringtone.wav" download="TDS_Attendance_Alarm.wav" style="flex:1; min-width:160px; display:inline-flex; align-items:center; justify-content:center; gap:6px; background:#ea580c; color:#fff; text-decoration:none; padding:9px 12px; border-radius:10px; font-size:12.5px; font-weight:800; box-shadow:0 4px 12px rgba(234,88,12,0.25);">
-                      ⬇️ Download Loud Alarm Tone
+                  <a href="/asset/audio/tds-alarm-ringtone.wav?v=2" download="TDS_Attendance_Voice_Alert.wav" style="flex:1; min-width:160px; display:inline-flex; align-items:center; justify-content:center; gap:6px; background:#ea580c; color:#fff; text-decoration:none; padding:9px 12px; border-radius:10px; font-size:12.5px; font-weight:800; box-shadow:0 4px 12px rgba(234,88,12,0.25);">
+                      ⬇️ Download Voice Alert Tone
                   </a>
                   <button type="button" id="btnPreviewAlarmTone" onclick="togglePreviewAlarmTone()" style="background:#fff; color:#9a3412; border:1.5px solid #fdba74; border-radius:10px; padding:9px 12px; font-size:12.5px; font-weight:800; cursor:pointer;">
-                      ▶ Preview
+                      ▶ Preview Voice
                   </button>
               </div>
           </div>
@@ -4510,22 +4512,26 @@ function closeLoudAlarmSetupModal() {
 
 function togglePreviewAlarmTone() {
     const btn = document.getElementById('btnPreviewAlarmTone');
-    if (!previewAlarmAudioEl) {
-        previewAlarmAudioEl = new Audio('/asset/audio/tds-alarm-ringtone.wav');
+    const type = (USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut) ? 'clock_out' : 'clock_in';
+    const audioUrl = (type === 'clock_out' ? '/asset/audio/tds-alarm-clock-out.wav?v=2' : '/asset/audio/tds-alarm-clock-in.wav?v=2');
+    if (!previewAlarmAudioEl || previewAlarmAudioEl.dataset.srcUrl !== audioUrl) {
+        if (previewAlarmAudioEl) { try { previewAlarmAudioEl.pause(); } catch (_) {} }
+        previewAlarmAudioEl = new Audio(audioUrl);
+        previewAlarmAudioEl.dataset.srcUrl = audioUrl;
         previewAlarmAudioEl.addEventListener('ended', () => {
-            if (btn) btn.textContent = '▶ Preview';
+            if (btn) btn.textContent = '▶ Preview Voice';
         });
     }
     if (!previewAlarmAudioEl.paused) {
         previewAlarmAudioEl.pause();
         previewAlarmAudioEl.currentTime = 0;
-        if (btn) btn.textContent = '▶ Preview';
+        if (btn) btn.textContent = '▶ Preview Voice';
     } else {
         previewAlarmAudioEl.currentTime = 0;
         previewAlarmAudioEl.play().then(() => {
             if (btn) btn.textContent = '⏹ Stop';
         }).catch(() => {
-            if (window.TDSAudio) TDSAudio.playAlarmBurst();
+            if (window.TDSAudio) TDSAudio.playReminder(type);
         });
     }
 }
@@ -4659,6 +4665,26 @@ function maybeShowAlarmOnboardingPopup() {
     const primaryBtn = document.getElementById('onboardPrimaryBtn');
     const skipBtn = document.getElementById('onboardSkipBtn');
 
+    // Case 0: Inside Native Android APK v2+ (use native pairing deep link — avoids Chrome TWA Notification.requestPermission hang!)
+    if (isNativeAndroidApk()) {
+        onboardMode = 'native_apk';
+        if (icon) { icon.textContent = '🔊'; icon.style.background = '#d1fae5'; icon.style.borderColor = '#10b981'; }
+        if (badge) { badge.textContent = '1-TAP VOICE ALARM SETUP'; badge.style.background = '#ecfdf5'; badge.style.color = '#047857'; badge.style.borderColor = '#a7f3d0'; }
+        if (title) title.textContent = 'Turn On Voice Attendance Alarms';
+        if (steps) {
+            steps.innerHTML =
+                '<div style="margin-bottom:6px;"><strong>Step 1:</strong> Tap the big green button below.</div>' +
+                '<div><strong>Step 2:</strong> Tap <strong>"Allow"</strong> when Android asks — your phone will speak &ldquo;Attention please, you have not clocked in/out today&rdquo; even when locked!</div>';
+        }
+        if (primaryBtn) {
+            primaryBtn.textContent = '🔔 ACTIVATE VOICE ALARMS NOW';
+            primaryBtn.style.background = 'linear-gradient(135deg,#10b981,#059669)';
+        }
+        if (skipBtn) skipBtn.style.display = 'block';
+        modal.style.display = 'flex';
+        return;
+    }
+
     // Case 1: iPhone/iPad inside Safari browser (must Add to Home Screen first for iOS push)
     if (isIOS && !isStandalone) {
         onboardMode = 'ios_safari';
@@ -4723,12 +4749,33 @@ async function handleOnboardEnableClick() {
         location.reload();
         return;
     }
+    if (onboardMode === 'native_apk' || isNativeAndroidApk()) {
+        const btn = document.getElementById('onboardPrimaryBtn');
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Activating Native Voice Alarm…'; }
+        try {
+            await pairNativeAndroidAlarm();
+        } finally {
+            setTimeout(() => {
+                if (btn) { btn.disabled = false; btn.textContent = '🔔 ACTIVATE VOICE ALARMS NOW'; }
+            }, 2500);
+        }
+        return;
+    }
 
     const btn = document.getElementById('onboardPrimaryBtn');
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Waiting for you to tap Allow…'; }
 
     try {
-        const perm = await Notification.requestPermission();
+        // Race with a 10s safety timeout so mobile browsers/TWAs can never hang forever on this screen
+        const perm = await Promise.race([
+            Notification.requestPermission(),
+            new Promise((resolve) => setTimeout(() => resolve('timeout'), 10000))
+        ]);
+        if (perm === 'timeout') {
+            showOnboardStatus('⚠️ Your browser did not show the Allow popup. Tap "Not now" below or enable Notifications in Phone Settings → Apps → TDS Attendance.', false);
+            if (btn) { btn.disabled = false; btn.textContent = '🔄 Try Again'; }
+            return;
+        }
         if (perm === 'granted') {
             if (btn) btn.textContent = '⏳ Connecting your phone…';
             try { sessionStorage.removeItem('tds_push_last_sync'); } catch (_) {}

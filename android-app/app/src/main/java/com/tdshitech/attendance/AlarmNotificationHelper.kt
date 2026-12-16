@@ -77,11 +77,14 @@ object AlarmNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val soundUri = Uri.parse("android.resource://${ctx.packageName}/${R.raw.tds_alarm_ringtone}")
+        val isClockOut = (alarmType == "clock_out")
+        val channelId = if (isClockOut) TdsAlarmApp.CHANNEL_CLOCK_OUT else TdsAlarmApp.CHANNEL_CLOCK_IN
+        val rawRes = if (isClockOut) R.raw.tds_alarm_clock_out else R.raw.tds_alarm_clock_in
+        val soundUri = Uri.parse("android.resource://${ctx.packageName}/$rawRes")
         val largeIcon = BitmapFactory.decodeResource(ctx.resources, R.mipmap.ic_launcher)
-        val ctaLabel = if (alarmType == "clock_out") "Clock Out Now" else "Clock In Now"
+        val ctaLabel = if (isClockOut) "Clock Out Now" else "Clock In Now"
 
-        val notif = NotificationCompat.Builder(ctx, TdsAlarmApp.ALARM_CHANNEL_ID)
+        val notif = NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(R.drawable.ic_notif_bell)
             .setLargeIcon(largeIcon)
             .setContentTitle(title)
@@ -94,7 +97,7 @@ object AlarmNotificationHelper {
             .setOngoing(true)
             .setSound(soundUri)
             .setVibrate(TdsAlarmApp.ALARM_VIBRATION_PATTERN)
-            .setColor(if (alarmType == "clock_out") 0xFF1D4ED8.toInt() else 0xFFDC2626.toInt())
+            .setColor(if (isClockOut) 0xFF1D4ED8.toInt() else 0xFFDC2626.toInt())
             .setContentIntent(contentPi)
             .setFullScreenIntent(fullScreenPi, true)
             .addAction(0, ctaLabel, contentPi)

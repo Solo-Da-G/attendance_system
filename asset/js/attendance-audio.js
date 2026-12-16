@@ -288,78 +288,107 @@
     },
 
     /**
-     * Play one urgent phone-alarm ring burst (loud dual-tone digital alarm pulse)
+     * Play one warm, pleasant executive bell chime (replaces harsh buzzer)
      */
-    playAlarmBurst() {
+    playAlarmBurst(type = 'clock_in') {
       unlock();
       const ctx = getAudioContext();
       if (!ctx) return;
       const now = ctx.currentTime;
 
       const master = ctx.createGain();
-      master.gain.setValueAtTime(0.95, now);
+      master.gain.setValueAtTime(0.85, now);
       master.connect(ctx.destination);
 
-      // Classic urgent digital alarm pattern: 3 rapid double-beeps (A5 -> E6)
-      const pattern = [
-        { f: 987.77, time: 0.00, dur: 0.14 },
-        { f: 1318.51, time: 0.15, dur: 0.14 },
-        { f: 987.77, time: 0.34, dur: 0.14 },
-        { f: 1318.51, time: 0.49, dur: 0.14 },
-        { f: 987.77, time: 0.68, dur: 0.16 },
-        { f: 1479.98, time: 0.85, dur: 0.28 }
-      ];
+      // Warm musical announcement chime (sine + soft bell harmonic, zero harsh buzz)
+      const notes = (type === 'clock_out')
+        ? [
+            { f: 783.99, time: 0.00, dur: 0.42 },
+            { f: 659.25, time: 0.20, dur: 0.46 },
+            { f: 523.25, time: 0.40, dur: 0.80 }
+          ]
+        : [
+            { f: 523.25, time: 0.00, dur: 0.36 },
+            { f: 659.25, time: 0.16, dur: 0.40 },
+            { f: 783.99, time: 0.32, dur: 0.45 },
+            { f: 1046.50, time: 0.48, dur: 0.78 }
+          ];
 
-      pattern.forEach((p) => {
+      notes.forEach((n) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'square';
-        osc.frequency.setValueAtTime(p.f, now + p.time);
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.f, now + n.time);
 
-        gain.gain.setValueAtTime(0.001, now + p.time);
-        gain.gain.linearRampToValueAtTime(0.45, now + p.time + 0.012);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + p.time + p.dur);
+        const osc2 = ctx.createOscillator();
+        const gain2 = ctx.createGain();
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(n.f * 2, now + n.time);
+
+        gain.gain.setValueAtTime(0.001, now + n.time);
+        gain.gain.linearRampToValueAtTime(0.55, now + n.time + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + n.time + n.dur);
+
+        gain2.gain.setValueAtTime(0.001, now + n.time);
+        gain2.gain.linearRampToValueAtTime(0.14, now + n.time + 0.015);
+        gain2.gain.exponentialRampToValueAtTime(0.001, now + n.time + n.dur * 0.6);
 
         osc.connect(gain);
         gain.connect(master);
-        osc.start(now + p.time);
-        osc.stop(now + p.time + p.dur);
+        osc2.connect(gain2);
+        gain2.connect(master);
+
+        osc.start(now + n.time);
+        osc.stop(now + n.time + n.dur);
+        osc2.start(now + n.time);
+        osc2.stop(now + n.time + n.dur);
       });
     },
 
     /**
-     * Continuous Repeating Alarm Loop (rings & vibrates every 4.5s until stopped or 60s max)
+     * Pleasant Repeating Voice Announcement Loop (soft bell chime + clear spoken voice every 9.5s, 60s max)
      */
     startAlarmLoop(type = 'clock_in') {
       this.stopAlarmLoop();
 
-      let ringCount = 0;
-      const triggerRing = () => {
-        ringCount++;
-        try { this.playAlarmBurst(); } catch (_) {}
+      const audioSrc = (type === 'clock_out')
+        ? '/asset/audio/tds-alarm-clock-out.wav?v=2'
+        : '/asset/audio/tds-alarm-clock-in.wav?v=2';
+
+      const triggerAnnouncement = () => {
         if ('vibrate' in navigator) {
-          try { navigator.vibrate([450, 150, 450, 150, 700]); } catch (_) {}
+          try { navigator.vibrate([400, 180, 400]); } catch (_) {}
         }
-        // Speak clear voice reminder on ring #1 and every 2nd ring
-        if (ringCount === 1 || ringCount % 2 === 1) {
-          setTimeout(() => {
-            if (!alarmLoopTimer && ringCount > 1) return;
-            const speechText = (type === 'clock_out')
-              ? "Attendance alarm! You have not clocked out for today. Please clock out now."
-              : "Attendance alarm! You have not clocked in for today. Please clock in now.";
-            speakConfirmation(speechText);
-          }, 1150);
+        try {
+          if (this._activeVoiceAudio) {
+            try { this._activeVoiceAudio.pause(); } catch (_) {}
+          }
+          const el = new Audio(audioSrc);
+          el.volume = 1.0;
+          this._activeVoiceAudio = el;
+          el.play().catch(() => {
+            // Fallback to synthesized warm bell + Web Speech if audio file playback is blocked
+            try { this.playAlarmBurst(type); } catch (_) {}
+            setTimeout(() => {
+              const speechText = (type === 'clock_out')
+                ? 'Attention please. You have not clocked out today. Please clock out now.'
+                : 'Attention please. You have not clocked in today. Please clock in now.';
+              speakConfirmation(speechText);
+            }, 900);
+          });
+        } catch (_) {
+          try { this.playAlarmBurst(type); } catch (_) {}
         }
       };
 
-      triggerRing();
-      alarmLoopTimer = setInterval(triggerRing, 4800);
+      triggerAnnouncement();
+      alarmLoopTimer = setInterval(triggerAnnouncement, 9500);
       // Auto-silence after 60 seconds so it never drains battery forever
       alarmAutoStopTimer = setTimeout(() => this.stopAlarmLoop(), 60000);
     },
 
     /**
-     * Immediately silence alarm loop, speech, and vibration
+     * Immediately silence alarm loop, voice audio, speech, and vibration
      */
     stopAlarmLoop() {
       if (alarmLoopTimer) {
@@ -369,6 +398,13 @@
       if (alarmAutoStopTimer) {
         clearTimeout(alarmAutoStopTimer);
         alarmAutoStopTimer = null;
+      }
+      if (this._activeVoiceAudio) {
+        try {
+          this._activeVoiceAudio.pause();
+          this._activeVoiceAudio.currentTime = 0;
+        } catch (_) {}
+        this._activeVoiceAudio = null;
       }
       try {
         if ('speechSynthesis' in window) window.speechSynthesis.cancel();

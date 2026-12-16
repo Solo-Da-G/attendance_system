@@ -12,8 +12,10 @@ import android.os.Build
 class TdsAlarmApp : Application() {
 
     companion object {
-        const val ALARM_CHANNEL_ID = "tds_urgent_alarm_v1"
-        val ALARM_VIBRATION_PATTERN = longArrayOf(0, 700, 180, 700, 180, 1000, 220, 700, 180, 700, 180, 1000)
+        const val OLD_BUZZER_CHANNEL_ID = "tds_urgent_alarm_v1"
+        const val CHANNEL_CLOCK_IN = "tds_clock_in_voice_v2"
+        const val CHANNEL_CLOCK_OUT = "tds_clock_out_voice_v2"
+        val ALARM_VIBRATION_PATTERN = longArrayOf(0, 450, 220, 450, 220, 700)
     }
 
     override fun onCreate() {
@@ -25,19 +27,21 @@ class TdsAlarmApp : Application() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(NotificationManager::class.java) ?: return
 
-        val soundUri = Uri.parse("android.resource://$packageName/${R.raw.tds_alarm_ringtone}")
+        // Remove legacy v1 harsh buzzer channel if upgrading from v2.0
+        try { nm.deleteNotificationChannel(OLD_BUZZER_CHANNEL_ID) } catch (_: Exception) {}
+
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
-        val channel = NotificationChannel(
-            ALARM_CHANNEL_ID,
-            "TDS Urgent Attendance Alarms",
+        val clockInChannel = NotificationChannel(
+            CHANNEL_CLOCK_IN,
+            "TDS Clock-In Voice Alerts",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Loud heads-up and full-screen alarms for clock-in and clock-out reminders"
-            setSound(soundUri, audioAttrs)
+            description = "Pleasant chime and voice alert reminding you to clock in"
+            setSound(Uri.parse("android.resource://$packageName/${R.raw.tds_alarm_clock_in}"), audioAttrs)
             enableVibration(true)
             vibrationPattern = ALARM_VIBRATION_PATTERN
             enableLights(true)
@@ -47,6 +51,23 @@ class TdsAlarmApp : Application() {
             setShowBadge(true)
         }
 
-        nm.createNotificationChannel(channel)
+        val clockOutChannel = NotificationChannel(
+            CHANNEL_CLOCK_OUT,
+            "TDS Clock-Out Voice Alerts",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Pleasant chime and voice alert reminding you to clock out"
+            setSound(Uri.parse("android.resource://$packageName/${R.raw.tds_alarm_clock_out}"), audioAttrs)
+            enableVibration(true)
+            vibrationPattern = ALARM_VIBRATION_PATTERN
+            enableLights(true)
+            lightColor = Color.BLUE
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setBypassDnd(true)
+            setShowBadge(true)
+        }
+
+        nm.createNotificationChannel(clockInChannel)
+        nm.createNotificationChannel(clockOutChannel)
     }
 }

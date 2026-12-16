@@ -1102,6 +1102,13 @@ body {
     }
 }
 </style>
+<script>
+try {
+    if (new URLSearchParams(window.location.search).get('tds_apk') === '2') {
+        localStorage.setItem('tds_native_apk_v2', '1');
+    }
+} catch (_) {}
+</script>
 </head>
 <body>
 
