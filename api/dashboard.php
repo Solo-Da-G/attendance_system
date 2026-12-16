@@ -1090,6 +1090,29 @@ if ($staff_id) {
     <!-- Hidden date string element for JS clock updater -->
     <span id="liveDateStr" style="display:none;"></span>
 
+    <!-- Android Upgrade Banner (Shown ONLY to Android users still on old PWA or old APK v1) -->
+    <div id="androidApkUpgradeBanner" style="display:none; background:linear-gradient(135deg, rgba(220,38,38,0.09), rgba(234,88,12,0.09)); border:1.5px solid rgba(220,38,38,0.35); border-radius:14px; padding:12px 16px; margin-bottom:14px; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:13px; color:#7f1d1d;">
+        <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:220px;">
+            <span style="font-size:22px;">🔊</span>
+            <div>
+                <strong>New Android App v2.1 Available!</strong> Install to get automatic talking lock-screen alarms &amp; pop-ups (<em>&ldquo;Attention please, you have not clocked in/out today&rdquo;</em>).
+            </div>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+            <a href="/api/download_app.php" download="TDS_Attendance.apk" style="background:linear-gradient(135deg,#dc2626,#b91c1c); color:#fff; text-decoration:none; border-radius:9px; padding:8px 14px; font-size:12.5px; font-weight:800; box-shadow:0 4px 12px rgba(220,38,38,0.28); white-space:nowrap;">⬇️ Download &amp; Upgrade</a>
+            <button type="button" onclick="dismissAndroidUpgradeBanner()" aria-label="Dismiss" style="background:transparent; border:none; color:#991b1b; font-size:16px; font-weight:800; cursor:pointer; padding:4px 6px;">✕</button>
+        </div>
+    </div>
+
+    <!-- Blocked Notifications Recovery Strip (so staff who previously tapped Block always have a way to re-enable) -->
+    <div id="webPushBlockedBar" style="display:none; background:rgba(245,158,11,0.12); border:1.5px solid rgba(245,158,11,0.45); border-radius:12px; padding:10px 16px; margin-bottom:14px; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:13px; color:#92400e;">
+        <div style="display:flex; align-items:center; gap:8px;">
+            <span>🔕</span>
+            <span><strong>Attendance Alerts Are Blocked</strong> on this browser — tap to see how to turn them back on.</span>
+        </div>
+        <button type="button" onclick="openLoudAlarmSetupModal()" style="background:#d97706; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:800; cursor:pointer;">🔓 How to Enable Alerts</button>
+    </div>
+
     <!-- Native Android APK Loud Alarm Engine Bar (Shown ONLY inside TDS_Attendance.apk v2+) -->
     <div id="nativeApkAlarmBar" style="display:none; background:linear-gradient(135deg, rgba(16,67,159,0.10), rgba(16,185,129,0.10)); border:1.5px solid rgba(16,67,159,0.35); border-radius:14px; padding:12px 16px; margin-bottom:16px; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:13px; color:#0f172a;">
         <div style="display:flex; align-items:center; gap:10px;">
@@ -2241,10 +2264,13 @@ if ($staff_id) {
           </div>
 
           <div id="loudSetupIosSteps" style="display:none; background:#f0f9ff; border:1px solid #bae6fd; border-radius:14px; padding:12px 14px; margin-bottom:12px; font-size:12.8px; color:#0c4a6e; line-height:1.6;">
-              <div style="font-size:13px; font-weight:800; margin-bottom:6px;">iPhone / iPad Settings</div>
-              <div>1. Open <strong>iPhone Settings &rarr; Notifications &rarr; TDS Attendance</strong>.</div>
-              <div>2. Turn <strong>ON</strong> Allow Notifications, Lock Screen, Notification Centre, Banners &amp; <strong>Sounds</strong>.</div>
-              <div>3. Set <strong>Banner Style</strong> to <strong>Persistent</strong> so the alert stays on screen until you tap it.</div>
+              <div style="font-size:13px; font-weight:800; margin-bottom:6px;">iPhone / iPad Pop-Up &amp; Sound Checklist</div>
+              <div>1. Open TDS Attendance from your <strong>Home Screen icon</strong> (not inside the Safari browser tab).</div>
+              <div>2. Check the <strong>physical Silent/Mute switch</strong> on the left side of your iPhone — make sure orange is <strong>NOT</strong> showing and volume is up (silent mode makes alerts vibrate-only!).</div>
+              <div>3. Open <strong>iPhone Settings &rarr; Notifications &rarr; TDS Attendance</strong>.</div>
+              <div>4. Turn <strong>ON</strong> Allow Notifications, Lock Screen, Notification Centre, <strong>Banners</strong>, and <strong>Sounds</strong>.</div>
+              <div>5. Tap <strong>Banner Style</strong> and pick <strong>Persistent</strong> so the alert stays popped up on screen until you tap it.</div>
+              <div style="margin-top:6px; font-size:11.5px; color:#0369a1;"><em>Note: Apple iOS plays the standard iPhone alert chime when locked and speaks the voice reminder automatically as soon as you tap/open the alert.</em></div>
           </div>
 
           <!-- Step 3: Real Background Test -->
@@ -4423,17 +4449,25 @@ async function initPushNotificationBanner() {
 
     const banner = document.getElementById('webPushPromptBanner');
     const activeBar = document.getElementById('webPushActiveBar');
+    const blockedBar = document.getElementById('webPushBlockedBar');
 
     if (Notification.permission === 'granted') {
         if (banner) banner.style.display = 'none';
+        if (blockedBar) blockedBar.style.display = 'none';
         if (activeBar) activeBar.style.display = 'flex';
         // Silently ensure valid VAPID subscription is saved on server!
         registerVapidPushSubscription(true);
         return;
     }
 
+    if (Notification.permission === 'denied') {
+        if (banner) banner.style.display = 'none';
+        if (blockedBar && !isNativeAndroidApk()) blockedBar.style.display = 'flex';
+        return;
+    }
+
     const dismissedToday = localStorage.getItem('tds_push_dismissed_' + getTodayStorageKey());
-    if (Notification.permission === 'denied' || dismissedToday) {
+    if (dismissedToday) {
         if (banner) banner.style.display = 'none';
         return;
     }
@@ -4513,27 +4547,32 @@ function closeLoudAlarmSetupModal() {
 function togglePreviewAlarmTone() {
     const btn = document.getElementById('btnPreviewAlarmTone');
     const type = (USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut) ? 'clock_out' : 'clock_in';
+    if (btn && btn.dataset.playing === '1') {
+        if (window.TDSAudio) TDSAudio.stopAlarmLoop();
+        if (previewAlarmAudioEl) { try { previewAlarmAudioEl.pause(); previewAlarmAudioEl.currentTime = 0; } catch (_) {} }
+        btn.dataset.playing = '0';
+        btn.textContent = '▶ Preview Voice';
+        return;
+    }
+    if (btn) { btn.dataset.playing = '1'; btn.textContent = '⏹ Stop'; }
+    if (window.TDSAudio && typeof TDSAudio.playVoiceAnnouncement === 'function') {
+        TDSAudio.playVoiceAnnouncement(type);
+        setTimeout(() => {
+            if (btn && btn.dataset.playing === '1') {
+                btn.dataset.playing = '0';
+                btn.textContent = '▶ Preview Voice';
+            }
+        }, 8500);
+        return;
+    }
     const audioUrl = (type === 'clock_out' ? '/asset/audio/tds-alarm-clock-out.wav?v=2' : '/asset/audio/tds-alarm-clock-in.wav?v=2');
-    if (!previewAlarmAudioEl || previewAlarmAudioEl.dataset.srcUrl !== audioUrl) {
-        if (previewAlarmAudioEl) { try { previewAlarmAudioEl.pause(); } catch (_) {} }
-        previewAlarmAudioEl = new Audio(audioUrl);
-        previewAlarmAudioEl.dataset.srcUrl = audioUrl;
-        previewAlarmAudioEl.addEventListener('ended', () => {
-            if (btn) btn.textContent = '▶ Preview Voice';
-        });
-    }
-    if (!previewAlarmAudioEl.paused) {
-        previewAlarmAudioEl.pause();
-        previewAlarmAudioEl.currentTime = 0;
-        if (btn) btn.textContent = '▶ Preview Voice';
-    } else {
-        previewAlarmAudioEl.currentTime = 0;
-        previewAlarmAudioEl.play().then(() => {
-            if (btn) btn.textContent = '⏹ Stop';
-        }).catch(() => {
-            if (window.TDSAudio) TDSAudio.playReminder(type);
-        });
-    }
+    previewAlarmAudioEl = new Audio(audioUrl);
+    previewAlarmAudioEl.addEventListener('ended', () => {
+        if (btn) { btn.dataset.playing = '0'; btn.textContent = '▶ Preview Voice'; }
+    });
+    previewAlarmAudioEl.play().catch(() => {
+        if (btn) { btn.dataset.playing = '0'; btn.textContent = '▶ Preview Voice'; }
+    });
 }
 
 async function sendBackgroundDelayedAlarmTest(fromModal = false) {
@@ -4557,38 +4596,45 @@ async function sendBackgroundDelayedAlarmTest(fromModal = false) {
     if (modalBtn) modalBtn.disabled = true;
 
     try {
-        // Ensure device is subscribed first
-        await registerVapidPushSubscription(true);
-
-        // Start 6-second server-side delayed push using keepalive so it STILL fires after user presses Home or locks screen!
-        setStatus('⏳ Press HOME or LOCK your phone NOW! Background alarm arriving in 6s…', true);
-        let secs = 6;
-        const cdTimer = setInterval(() => {
-            secs--;
-            if (secs > 0) {
-                if (modalBtn) modalBtn.textContent = `⏳ Lock Screen / Press Home (${secs}s)…`;
-                if (barBtn) barBtn.textContent = `⏳ Minimize Now (${secs}s)…`;
-            } else {
-                clearInterval(cdTimer);
-            }
-        }, 1000);
-
-        const res = await fetch('/api/push_subscribe.php', {
+        // Fire the 6-second server-delayed push IMMEDIATELY (zero pre-delay so iPhone users locking their screen right away never abort the request!)
+        const fireDelayed = () => fetch('/api/push_subscribe.php', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
             keepalive: true,
             body: JSON.stringify({ action: 'test_self', type: type, delay: 6 })
         });
+
+        setStatus('⏳ Swipe Home or LOCK your phone NOW! Background alert arriving in 6s…', true);
+        let secs = 6;
+        const cdTimer = setInterval(() => {
+            secs--;
+            if (secs > 0) {
+                if (modalBtn) modalBtn.textContent = `⏳ Lock Screen / Swipe Home (${secs}s)…`;
+                if (barBtn) barBtn.textContent = `⏳ Minimize Now (${secs}s)…`;
+            } else {
+                clearInterval(cdTimer);
+            }
+        }, 1000);
+
+        let res = await fireDelayed();
+        let data = await res.json();
+        if (!data || data.status !== 'success') {
+            clearInterval(cdTimer);
+            const ok = await registerVapidPushSubscription(true);
+            if (ok) {
+                res = await fireDelayed();
+                data = await res.json();
+            }
+        }
         clearInterval(cdTimer);
-        const data = await res.json();
         if (data && data.status === 'success') {
-            setStatus('✅ Background alarm delivered! If it did NOT pop up loudly, check Step 2 (Notification categories → Show as pop-up & Sound).', true);
+            setStatus('✅ Background alarm delivered! If it did NOT pop up or only vibrated, check Silent Switch & Notification settings above.', true);
         } else {
             setStatus((data && data.message) || '⚠️ Could not deliver background test push.', false);
         }
     } catch (e) {
-        setStatus('❌ Background test request interrupted. Please try again.', false);
+        setStatus('❌ Background test request interrupted. Wait 1 second after tapping before locking your phone.', false);
     } finally {
         if (barBtn) { barBtn.disabled = false; barBtn.textContent = '📲 Test in Background (6s)'; }
         if (modalBtn) { modalBtn.disabled = false; modalBtn.textContent = '📲 Send Background Pop-Up Test (6s)'; }
@@ -4819,6 +4865,23 @@ function isNativeAndroidApk() {
     try { return localStorage.getItem('tds_native_apk_v2') === '1'; } catch (_) { return false; }
 }
 
+function dismissAndroidUpgradeBanner() {
+    const b = document.getElementById('androidApkUpgradeBanner');
+    if (b) b.style.display = 'none';
+    try { localStorage.setItem('tds_android_upgrade_dismissed_' + getTodayStorageKey(), '1'); } catch (_) {}
+}
+
+function initAndroidUpgradeBanner() {
+    if (!USER_ATTENDANCE_STATE.isStaff) return;
+    const isAndroid = /Android/i.test(navigator.userAgent || '');
+    if (!isAndroid || isNativeAndroidApk()) return;
+    try {
+        if (localStorage.getItem('tds_android_upgrade_dismissed_' + getTodayStorageKey()) === '1') return;
+    } catch (_) {}
+    const b = document.getElementById('androidApkUpgradeBanner');
+    if (b) b.style.display = 'flex';
+}
+
 function initNativeAndroidAlarmBar() {
     if (!USER_ATTENDANCE_STATE.isStaff || !isNativeAndroidApk()) return;
     const bar = document.getElementById('nativeApkAlarmBar');
@@ -4906,6 +4969,7 @@ document.addEventListener('DOMContentLoaded', function() {
     setInterval(checkAttendanceReminders, 20000);
     initPushNotificationBanner();
     initNativeAndroidAlarmBar();
+    initAndroidUpgradeBanner();
     setTimeout(maybeShowAlarmOnboardingPopup, 1200);
 
     // If user tapped a background push alarm notification to open the app, focus clocking card immediately

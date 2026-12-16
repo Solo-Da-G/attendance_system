@@ -8,6 +8,8 @@
   let isUnlocked = false;
   let alarmLoopTimer = null;
   let alarmAutoStopTimer = null;
+  let activeBufferSource = null;
+  const decodedVoiceCache = {};
 
   function getAudioContext() {
     if (!audioCtx) {
@@ -22,7 +24,27 @@
     return audioCtx;
   }
 
-  // Force unlock audio hardware immediately upon user touch/click
+  // Preload & decode voice WAV into Web Audio AudioBuffer (bypasses iOS Safari <audio>.play() autoplay blocks!)
+  async function loadVoiceBuffer(url) {
+    if (decodedVoiceCache[url]) return decodedVoiceCache[url];
+    const ctx = getAudioContext();
+    if (!ctx) return null;
+    try {
+      const res = await fetch(url, { cache: 'force-cache' });
+      if (!res.ok) return null;
+      const arrBuf = await res.arrayBuffer();
+      const decoded = await new Promise((resolve, reject) => {
+        const p = ctx.decodeAudioData(arrBuf.slice(0), resolve, reject);
+        if (p && typeof p.then === 'function') p.then(resolve, reject);
+      });
+      decodedVoiceCache[url] = decoded;
+      return decoded;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Force unlock audio hardware immediately upon user touch/click (iPhone Safari + Android Chrome)
   function unlock() {
     try {
       const ctx = getAudioContext();
@@ -30,13 +52,18 @@
       if (ctx.state === 'suspended') {
         ctx.resume();
       }
-      // Play a 1-sample silent sound synchronously to permanently unlock the audio session on mobile
+      // Play a 1-sample silent sound synchronously to permanently unlock the audio session on mobile/iOS
       const buffer = ctx.createBuffer(1, 1, 22050);
       const source = ctx.createBufferSource();
       source.buffer = buffer;
       source.connect(ctx.destination);
       source.start(0);
-      isUnlocked = true;
+      if (!isUnlocked) {
+        isUnlocked = true;
+        // Quietly warm up both voice WAV buffers in memory so iPhone plays spoken voice instantly with zero delay
+        loadVoiceBuffer('/asset/audio/tds-alarm-clock-in.wav?v=2');
+        loadVoiceBuffer('/asset/audio/tds-alarm-clock-out.wav?v=2');
+      }
     } catch (_) {}
   }
 
@@ -346,39 +373,75 @@
     },
 
     /**
+     * Play the pleasant chime + spoken voice announcement once (uses unlocked Web Audio API so iPhone Safari speaks reliably!)
+     */
+    async playVoiceAnnouncement(type = 'clock_in') {
+      unlock();
+      const audioSrc = (type === 'clock_out')
+        ? '/asset/audio/tds-alarm-clock-out.wav?v=2'
+        : '/asset/audio/tds-alarm-clock-in.wav?v=2';
+
+      // Path 1 (Best for iPhone Safari & Android): play decoded AudioBuffer through already-unlocked AudioContext
+      try {
+        const ctx = getAudioContext();
+        if (ctx) {
+          if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => {});
+          }
+          const buf = await loadVoiceBuffer(audioSrc);
+          if (buf) {
+            if (activeBufferSource) {
+              try { activeBufferSource.stop(); } catch (_) {}
+              activeBufferSource = null;
+            }
+            const src = ctx.createBufferSource();
+            src.buffer = buf;
+            const gain = ctx.createGain();
+            gain.gain.setValueAtTime(1.0, ctx.currentTime);
+            src.connect(gain);
+            gain.connect(ctx.destination);
+            activeBufferSource = src;
+            src.onended = () => { if (activeBufferSource === src) activeBufferSource = null; };
+            src.start(0);
+            return true;
+          }
+        }
+      } catch (_) {}
+
+      // Path 2: HTML5 Audio element fallback
+      try {
+        if (this._activeVoiceAudio) {
+          try { this._activeVoiceAudio.pause(); } catch (_) {}
+        }
+        const el = new Audio(audioSrc);
+        el.volume = 1.0;
+        this._activeVoiceAudio = el;
+        await el.play();
+        return true;
+      } catch (_) {
+        // Path 3: Synthesized warm bell + Web Speech fallback
+        try { this.playAlarmBurst(type); } catch (_) {}
+        setTimeout(() => {
+          const speechText = (type === 'clock_out')
+            ? 'Attention please. You have not clocked out today. Please clock out now.'
+            : 'Attention please. You have not clocked in today. Please clock in now.';
+          speakConfirmation(speechText);
+        }, 900);
+        return false;
+      }
+    },
+
+    /**
      * Pleasant Repeating Voice Announcement Loop (soft bell chime + clear spoken voice every 9.5s, 60s max)
      */
     startAlarmLoop(type = 'clock_in') {
       this.stopAlarmLoop();
 
-      const audioSrc = (type === 'clock_out')
-        ? '/asset/audio/tds-alarm-clock-out.wav?v=2'
-        : '/asset/audio/tds-alarm-clock-in.wav?v=2';
-
       const triggerAnnouncement = () => {
         if ('vibrate' in navigator) {
           try { navigator.vibrate([400, 180, 400]); } catch (_) {}
         }
-        try {
-          if (this._activeVoiceAudio) {
-            try { this._activeVoiceAudio.pause(); } catch (_) {}
-          }
-          const el = new Audio(audioSrc);
-          el.volume = 1.0;
-          this._activeVoiceAudio = el;
-          el.play().catch(() => {
-            // Fallback to synthesized warm bell + Web Speech if audio file playback is blocked
-            try { this.playAlarmBurst(type); } catch (_) {}
-            setTimeout(() => {
-              const speechText = (type === 'clock_out')
-                ? 'Attention please. You have not clocked out today. Please clock out now.'
-                : 'Attention please. You have not clocked in today. Please clock in now.';
-              speakConfirmation(speechText);
-            }, 900);
-          });
-        } catch (_) {
-          try { this.playAlarmBurst(type); } catch (_) {}
-        }
+        this.playVoiceAnnouncement(type);
       };
 
       triggerAnnouncement();
@@ -398,6 +461,10 @@
       if (alarmAutoStopTimer) {
         clearTimeout(alarmAutoStopTimer);
         alarmAutoStopTimer = null;
+      }
+      if (activeBufferSource) {
+        try { activeBufferSource.stop(); } catch (_) {}
+        activeBufferSource = null;
       }
       if (this._activeVoiceAudio) {
         try {
