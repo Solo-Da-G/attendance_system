@@ -10,16 +10,21 @@ $staff_id = $_SESSION['staff_id'];
 $from = isset($_GET['from']) ? trim($_GET['from']) : '';
 $to = isset($_GET['to']) ? trim($_GET['to']) : '';
 
+$hasFwTable = function_exists('db_has_table') ? db_has_table($conn, 'field_work_comments') : false;
+$fwExpr = $hasFwTable
+    ? "(SELECT GROUP_CONCAT(fw.comment ORDER BY fw.created_at ASC SEPARATOR ' | ') FROM field_work_comments fw WHERE fw.staff_id = attendance.staff_id AND DATE(fw.created_at) = DATE(attendance.clock_in))"
+    : "NULL";
+
 $rows = [];
 if ($from !== '' && $to !== '') {
-    $stmt = $conn->prepare("SELECT clock_in, clock_out, status, total_hours, work_mode, wfh_task FROM attendance WHERE staff_id = ? AND DATE(clock_in) BETWEEN ? AND ? ORDER BY clock_in DESC");
+    $stmt = $conn->prepare("SELECT clock_in, clock_out, status, total_hours, work_mode, wfh_task, {$fwExpr} AS field_comment FROM attendance WHERE staff_id = ? AND DATE(clock_in) BETWEEN ? AND ? ORDER BY clock_in DESC");
     $stmt->bind_param("sss", $staff_id, $from, $to);
     $stmt->execute();
     $res = $stmt->get_result();
     while ($r = $res->fetch_assoc()) $rows[] = $r;
     $stmt->close();
 } else {
-    $stmt = $conn->prepare("SELECT clock_in, clock_out, status, total_hours, work_mode, wfh_task FROM attendance WHERE staff_id = ? ORDER BY clock_in DESC LIMIT 200");
+    $stmt = $conn->prepare("SELECT clock_in, clock_out, status, total_hours, work_mode, wfh_task, {$fwExpr} AS field_comment FROM attendance WHERE staff_id = ? ORDER BY clock_in DESC LIMIT 200");
     $stmt->bind_param("s", $staff_id);
     $stmt->execute();
     $res = $stmt->get_result();
@@ -70,6 +75,7 @@ if ($from !== '' && $to !== '') {
             <th>Time Out</th>
             <th>Status</th>
             <th>Total Hours</th>
+            <th>Comment / Reason</th>
           </tr>
         </thead>
         <tbody>
@@ -91,6 +97,15 @@ if ($from !== '' && $to !== '') {
                 } else {
                     $modeBadge = '<span class="badge" style="background:#e0f2fe; color:#0369a1; padding:4px 8px; border-radius:6px; font-weight:700; font-size:11px;">🏢 Office</span>';
                 }
+
+                $myCommentParts = [];
+                if (!empty(trim((string)($row['field_comment'] ?? '')))) {
+                    $myCommentParts[] = '<span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:2px 7px;border-radius:7px;font-size:11.5px;font-weight:700;">🏃 ' . htmlspecialchars($row['field_comment']) . '</span>';
+                }
+                if (!empty(trim((string)($row['wfh_task'] ?? '')))) {
+                    $myCommentParts[] = '<span style="display:inline-block;background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;padding:2px 7px;border-radius:7px;font-size:11.5px;font-weight:600;">📝 ' . htmlspecialchars($row['wfh_task']) . '</span>';
+                }
+                $myCommentHtml = !empty($myCommentParts) ? implode('<br>', $myCommentParts) : '<span style="color:#94a3b8;">—</span>';
               ?>
               <tr>
                 <td data-label="Date"><?php echo htmlspecialchars($date); ?></td>
@@ -99,10 +114,11 @@ if ($from !== '' && $to !== '') {
                 <td data-label="Time Out"><?php echo htmlspecialchars($timeOut); ?></td>
                 <td data-label="Status" class="status <?php echo htmlspecialchars($statusClass); ?>"><?php echo ($row['status'] === 'missed_out' ? 'missed(clockout)' : htmlspecialchars($row['status'] ?? 'in')); ?></td>
                 <td data-label="Total Hours"><?php echo htmlspecialchars(number_format($hrs, 2)); ?> hrs</td>
+                <td data-label="Comment / Reason"><?php echo $myCommentHtml; ?></td>
               </tr>
             <?php endforeach; ?>
           <?php else: ?>
-            <tr><td colspan="6" style="text-align:center;">No attendance records found</td></tr>
+            <tr><td colspan="7" style="text-align:center;">No attendance records found</td></tr>
           <?php endif; ?>
         </tbody>
       </table>

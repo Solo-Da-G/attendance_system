@@ -1348,15 +1348,20 @@ if ($staff_id) {
             $past_7pm = (int)date('G') >= 19;
         ?>
 
-        <!-- High-Visibility 1-Line Daily Task / Work Summary (Max 40 letters) -->
-        <div id="wfhTaskWrap" class="wfh-task-box" style="display: <?php echo ($is_wfh_day_today && !$attendance_done && !$past_7pm) ? 'block' : 'none'; ?>;">
-            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
-                <label for="wfhTaskInput" style="font-size:12.5px; font-weight:700; color:#0369a1; display:flex; align-items:center; gap:6px;">
-                    <span>📝</span> Today's Work Summary <?php if($wfh_task_required): ?><span style="color:#ef4444; font-size:11px;">(Required)</span><?php else: ?><span style="color:#64748b; font-weight:500; font-size:11px;">(Optional)</span><?php endif; ?>:
+        <!-- High-Visibility 1-Line Comment / Work Summary Box (Shown on BOTH Office & WFH Days) -->
+        <div id="wfhTaskWrap" class="wfh-task-box" style="display: <?php echo (!$attendance_done && !$past_7pm) ? 'block' : 'none'; ?>;">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; gap:8px;">
+                <label id="wfhTaskLabel" for="wfhTaskInput" style="font-size:12.5px; font-weight:700; color:#0369a1; display:flex; align-items:center; gap:6px;">
+                    <span>📝</span>
+                    <?php if ($is_wfh_day_today): ?>
+                        Today's Work Summary <?php if($wfh_task_required): ?><span style="color:#ef4444; font-size:11px;">(Required)</span><?php else: ?><span style="color:#64748b; font-weight:500; font-size:11px;">(Optional)</span><?php endif; ?>:
+                    <?php else: ?>
+                        Short Comment / Early Out Reason <span style="color:#64748b; font-weight:500; font-size:11px;">(Optional)</span>:
+                    <?php endif; ?>
                 </label>
-                <span id="wfhTaskCharCount" style="font-size:11.5px; font-weight:700; color:#0284c7; background:#e0f2fe; padding:2px 8px; border-radius:10px;">0 / 40</span>
+                <span id="wfhTaskCharCount" style="font-size:11.5px; font-weight:700; color:#0284c7; background:#e0f2fe; padding:2px 8px; border-radius:10px; white-space:nowrap;">0 / <?php echo $is_wfh_day_today ? '40' : '20'; ?></span>
             </div>
-            <input type="text" id="wfhTaskInput" maxlength="40" placeholder="e.g. Sales calls, client support, audit..." autocomplete="off" oninput="updateTaskCharCount(this)">
+            <input type="text" id="wfhTaskInput" maxlength="<?php echo $is_wfh_day_today ? '40' : '20'; ?>" placeholder="<?php echo $is_wfh_day_today ? 'e.g. Sales calls, client support, audit...' : 'e.g. Hospital, Field work (max 20)'; ?>" autocomplete="off" oninput="updateTaskCharCount(this)">
         </div>
 
         <div id="clockControls">
@@ -1408,21 +1413,24 @@ if ($staff_id) {
         </p>
     </div>
 
-    <!-- ── Field Work Comment Box (Staff Only) ── -->
+    <!-- ── Field Work / Emergency / Missed Clock-Out Comment Box (Staff Only) ── -->
     <div class="clocking-card" id="fieldWorkCard" style="margin-top:0;border-top:2px solid #fbbf24;background:linear-gradient(135deg,#fffbeb,#fef3c7);">
-        <h3 style="color:#92400e;display:flex;align-items:center;gap:10px;margin-bottom:6px;font-size:15px;">
-            <span style="background:#f59e0b;color:white;width:32px;height:32px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-size:16px;">🏃</span>
-            Going for Field Work?
-        </h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <h3 style="color:#92400e;display:flex;align-items:center;gap:10px;margin:0;font-size:15px;">
+                <span style="background:#f59e0b;color:white;width:32px;height:32px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-size:16px;">🏃</span>
+                Field Work / Early or Missed Clock-Out Reason
+            </h3>
+            <span id="fieldWorkCharCount" style="font-size:11.5px;font-weight:800;color:#92400e;background:#fde68a;padding:3px 9px;border-radius:10px;white-space:nowrap;">0 / 20</span>
+        </div>
         <p style="color:#78350f;font-size:12.5px;margin-bottom:10px;font-weight:600;">
-            If you are going to the field and may not return to clock out before day-end, leave a note here for your manager.
+            Went for field work, hospital/emergency, or unable to clock out before 7 PM? Leave a brief reason (max 20 letters) — it appears in the Attendance Report for Admin &amp; Audit.
         </p>
-        <textarea id="fieldWorkMsg" rows="2" maxlength="1000"
-            style="width:100%;padding:10px 14px;border:1.5px solid #fbbf24;border-radius:12px;font-size:13.5px;font-weight:600;font-family:inherit;background:white;outline:none;resize:vertical;box-sizing:border-box;color:#1e293b;"
-            placeholder="e.g. I am heading to ABC site and may not return before 7 PM. My return is expected on [date]."></textarea>
+        <input type="text" id="fieldWorkMsg" maxlength="20" autocomplete="off" oninput="updateFieldWorkCharCount(this)"
+            style="width:100%;padding:11px 14px;border:1.5px solid #fbbf24;border-radius:12px;font-size:13.5px;font-weight:600;font-family:inherit;background:white;outline:none;box-sizing:border-box;color:#1e293b;"
+            placeholder="e.g. Went to hospital, Field work 8pm">
         <div style="display:flex;justify-content:flex-start;margin-top:10px;">
             <button onclick="submitFieldWorkComment()" id="fieldWorkBtn" class="field-work-submit-btn">
-                📤 Submit Field Work Note
+                📤 Submit Comment to Report
             </button>
         </div>
         <div id="fieldWorkStatus" style="margin-top:8px;font-size:12.5px;font-weight:700;min-height:18px;text-align:left;"></div>
@@ -2024,8 +2032,13 @@ if ($staff_id) {
 
     <!-- ── Collapsible Attendance Log ── -->
     <?php
+        $hasFwDashTbl = function_exists('db_has_table') ? db_has_table($conn, 'field_work_comments') : false;
+        $fwDashExpr = $hasFwDashTbl
+            ? "(SELECT GROUP_CONCAT(fw.comment ORDER BY fw.created_at ASC SEPARATOR ' | ') FROM field_work_comments fw WHERE fw.staff_id = a.staff_id AND DATE(fw.created_at) = DATE(a.clock_in))"
+            : "NULL";
         // Pre-count stats for the toggle header (optimized query without heavy base64 blobs)
-        $log_res = $conn->query("SELECT a.id, a.staff_id, a.clock_in, a.clock_out, a.status, 
+        $log_res = $conn->query("SELECT a.id, a.staff_id, a.clock_in, a.clock_out, a.status, a.work_mode, a.wfh_task,
+                                        {$fwDashExpr} AS field_comment,
                                         (a.photo_in IS NOT NULL AND a.photo_in != '') AS has_photo_in, 
                                         (a.photo_out IS NOT NULL AND a.photo_out != '') AS has_photo_out, 
                                         s.full_name, 
@@ -2097,6 +2110,7 @@ if ($staff_id) {
                             <th style="color:white;padding:14px 16px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;">Clock Out</th>
                             <th style="color:white;padding:14px 16px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;">Selfie</th>
                             <th style="color:white;padding:14px 16px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;">Status</th>
+                            <th style="color:white;padding:14px 16px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;">Comment / Reason</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -2140,10 +2154,19 @@ if ($staff_id) {
                             }
                             echo "</td>";
                             echo "<td data-label='Status' style='padding:12px 16px;'><span class='badge {$status_badge}'>{$status_text}</span></td>";
+                            $dashCommentParts = [];
+                            if (!empty(trim((string)($row['field_comment'] ?? '')))) {
+                                $dashCommentParts[] = "<span style='display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:2px 7px;border-radius:7px;font-size:11.5px;font-weight:700;'>🏃 " . htmlspecialchars($row['field_comment']) . "</span>";
+                            }
+                            if (!empty(trim((string)($row['wfh_task'] ?? '')))) {
+                                $dashCommentParts[] = "<span style='display:inline-block;background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;padding:2px 7px;border-radius:7px;font-size:11.5px;font-weight:600;'>📝 " . htmlspecialchars($row['wfh_task']) . "</span>";
+                            }
+                            $dashCommentHtml = !empty($dashCommentParts) ? implode('<br>', $dashCommentParts) : "<span style='color:#94a3b8;'>—</span>";
+                            echo "<td data-label='Comment / Reason' style='padding:12px 16px;max-width:220px;'>{$dashCommentHtml}</td>";
                             echo "</tr>";
                         }
                     } else {
-                        echo "<tr><td colspan='7' style='text-align:center;padding:32px;color:#94a3b8;'>No attendance records found</td></tr>";
+                        echo "<tr><td colspan='8' style='text-align:center;padding:32px;color:#94a3b8;'>No attendance records found</td></tr>";
                     }
                     ?>
                     </tbody>
@@ -3398,6 +3421,7 @@ if ($staff_id) {
 <script src="/asset/js/biometric.js?v=<?php echo $__dash_bio_v; ?>"></script>
 <script>
 const IS_WFH_DAY_TODAY = <?php echo $is_wfh_day_today ? 'true' : 'false'; ?>;
+const WFH_TASK_REQUIRED = <?php echo $wfh_task_required ? 'true' : 'false'; ?>;
 const IS_GENERAL_WFH_TODAY = <?php echo $is_general_wfh_today ? 'true' : 'false'; ?>;
 const IS_BRANCH_WFH_ELIGIBLE = <?php echo $branch_wfh_eligible ? 'true' : 'false'; ?>;
 const STAFF_BRANCH = <?php echo json_encode($staff_branch_name); ?>;
@@ -3417,17 +3441,33 @@ try {
 function updateTaskCharCount(input) {
     const counter = document.getElementById('wfhTaskCharCount');
     if (!counter || !input) return;
+    const maxLen = parseInt(input.getAttribute('maxlength') || '40', 10);
     const len = input.value.length;
-    counter.textContent = `${len} / 40`;
-    if (len >= 38) {
+    counter.textContent = `${len} / ${maxLen}`;
+    if (len >= maxLen - 2) {
         counter.style.color = '#ef4444';
         counter.style.background = '#fee2e2';
-    } else if (len >= 30) {
+    } else if (len >= Math.floor(maxLen * 0.75)) {
         counter.style.color = '#d97706';
         counter.style.background = '#fef3c7';
     } else {
         counter.style.color = '#0284c7';
         counter.style.background = '#e0f2fe';
+    }
+}
+
+function updateFieldWorkCharCount(input) {
+    const counter = document.getElementById('fieldWorkCharCount');
+    if (!counter || !input) return;
+    const maxLen = parseInt(input.getAttribute('maxlength') || '20', 10);
+    const len = input.value.length;
+    counter.textContent = `${len} / ${maxLen}`;
+    if (len >= maxLen) {
+        counter.style.color = '#dc2626';
+        counter.style.background = '#fee2e2';
+    } else {
+        counter.style.color = '#92400e';
+        counter.style.background = '#fde68a';
     }
 }
 
@@ -3500,7 +3540,19 @@ function selectWorkLocationMode(mode, isUserClick = false) {
             if (wfhBadge) wfhBadge.textContent = 'ACTIVE';
         }
         if (reassuranceCard) reassuranceCard.style.display = 'flex';
-        if (taskWrap) taskWrap.style.display = 'block';
+        if (taskWrap) {
+            taskWrap.style.display = 'block';
+            const taskInput = document.getElementById('wfhTaskInput');
+            const taskLabel = document.getElementById('wfhTaskLabel');
+            if (taskInput) {
+                taskInput.maxLength = 40;
+                taskInput.placeholder = 'e.g. Sales calls, client support, audit...';
+                updateTaskCharCount(taskInput);
+            }
+            if (taskLabel) {
+                taskLabel.innerHTML = '<span>📝</span> WFH Work Summary / Comment <span style="color:#64748b; font-weight:500; font-size:11px;">(' + (WFH_TASK_REQUIRED ? '<span style="color:#ef4444;">Required</span>' : 'Optional') + ')</span>:';
+            }
+        }
 
         updateClockButtonLabels('wfh', IS_ALREADY_IN);
     } else {
@@ -3528,9 +3580,20 @@ function selectWorkLocationMode(mode, isUserClick = false) {
         }
         if (reassuranceCard) reassuranceCard.style.display = 'none';
 
-        const taskInput = document.getElementById('wfhTaskInput');
-        if (taskWrap && (!taskInput || !taskInput.value.trim())) {
-            taskWrap.style.display = 'none';
+        // Keep short 20-letter comment box available on Normal Office Days too (for early clock-out / site notes)
+        if (taskWrap) {
+            taskWrap.style.display = 'block';
+            const taskInput = document.getElementById('wfhTaskInput');
+            const taskLabel = document.getElementById('wfhTaskLabel');
+            if (taskInput) {
+                taskInput.maxLength = 20;
+                if (taskInput.value.length > 20) taskInput.value = taskInput.value.slice(0, 20);
+                taskInput.placeholder = 'e.g. Hospital, Field work (max 20)';
+                updateTaskCharCount(taskInput);
+            }
+            if (taskLabel) {
+                taskLabel.innerHTML = '<span>📝</span> Short Comment / Early Out Reason <span style="color:#64748b; font-weight:500; font-size:11px;">(Optional)</span>:';
+            }
         }
 
         updateClockButtonLabels('office', IS_ALREADY_IN);

@@ -50,7 +50,11 @@ function formatHours($decimal) {
   if (isset($_GET['from']) && isset($_GET['to']) && !empty($_GET['from']) && !empty($_GET['to'])) {
     $from = $_GET['from'];
     $to = $_GET['to'];
-    $stmt = $conn->prepare("SELECT a.* FROM attendance a JOIN staff s ON a.staff_id = s.staff_id WHERE s.deleted_at IS NULL AND DATE(a.clock_in) BETWEEN ? AND ? ORDER BY a.clock_in DESC");
+    $hasFwTable = function_exists('db_has_table') ? db_has_table($conn, 'field_work_comments') : false;
+    $fwExpr = $hasFwTable
+        ? "(SELECT GROUP_CONCAT(fw.comment ORDER BY fw.created_at ASC SEPARATOR ' | ') FROM field_work_comments fw WHERE fw.staff_id = a.staff_id AND DATE(fw.created_at) = DATE(a.clock_in))"
+        : "NULL";
+    $stmt = $conn->prepare("SELECT a.*, s.full_name, {$fwExpr} AS field_comment FROM attendance a JOIN staff s ON a.staff_id = s.staff_id WHERE s.deleted_at IS NULL AND DATE(a.clock_in) BETWEEN ? AND ? ORDER BY a.clock_in DESC");
     $stmt->bind_param("ss", $from, $to);
     $stmt->execute();
     $res = $stmt->get_result();
@@ -61,10 +65,12 @@ function formatHours($decimal) {
                 <thead>
                   <tr style='background:#f8fafc;border-bottom:2px solid #e2e8f0;'>
                     <th style='padding:12px 16px;font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;'>Staff ID</th>
+                    <th style='padding:12px 16px;font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;'>Full Name</th>
                     <th style='padding:12px 16px;font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;'>Clock In</th>
                     <th style='padding:12px 16px;font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;'>Clock Out</th>
                     <th style='padding:12px 16px;font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;'>Status</th>
                     <th style='padding:12px 16px;font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;'>Total Hours</th>
+                    <th style='padding:12px 16px;font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;'>Comment / Reason</th>
                   </tr>
                 </thead>
                 <tbody>";
@@ -74,16 +80,26 @@ function formatHours($decimal) {
         $displayStatus = $row['status'] === 'missed_out' ? 'missed(clockout)' : $row['status'];
         $clockInFormatted = !empty($row['clock_in']) ? date("M d, Y h:i A", strtotime($row['clock_in'])) : '—';
         $clockOutFormatted = !empty($row['clock_out']) ? date("M d, Y h:i A", strtotime($row['clock_out'])) : '—';
+        $commentParts = [];
+        if (!empty(trim((string)($row['field_comment'] ?? '')))) {
+          $commentParts[] = "<span style='display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:2px 7px;border-radius:7px;font-size:11.5px;font-weight:700;'>🏃 " . htmlspecialchars($row['field_comment']) . "</span>";
+        }
+        if (!empty(trim((string)($row['wfh_task'] ?? '')))) {
+          $commentParts[] = "<span style='display:inline-block;background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;padding:2px 7px;border-radius:7px;font-size:11.5px;font-weight:600;'>📝 " . htmlspecialchars($row['wfh_task']) . "</span>";
+        }
+        $commentHtml = !empty($commentParts) ? implode('<br>', $commentParts) : "<span style='color:#94a3b8;'>—</span>";
         echo "<tr>
           <td data-label='Staff ID' style='padding:12px 16px;'><code style='background:#f1f5f9;padding:2px 6px;border-radius:4px;'>{$row['staff_id']}</code></td>
+          <td data-label='Full Name' style='padding:12px 16px;'><strong>" . htmlspecialchars($row['full_name'] ?? '—') . "</strong></td>
           <td data-label='Clock In' style='padding:12px 16px;'>{$clockInFormatted}</td>
           <td data-label='Clock Out' style='padding:12px 16px;'>{$clockOutFormatted}</td>
           <td data-label='Status' style='padding:12px 16px;' class='status " . strtolower($row['status']) . "'>{$displayStatus}</td>
           <td data-label='Total Hours' style='padding:12px 16px;'><strong>" . formatHours($hours) . "</strong></td>
+          <td data-label='Comment / Reason' style='padding:12px 16px;'>{$commentHtml}</td>
         </tr>";
       }
     } else {
-      echo "<tr><td colspan='5' style='text-align:center;padding:32px;color:#94a3b8;'>No records found for selected dates</td></tr>";
+      echo "<tr><td colspan='7' style='text-align:center;padding:32px;color:#94a3b8;'>No records found for selected dates</td></tr>";
     }
     echo "      </tbody>
               </table>

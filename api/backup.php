@@ -156,6 +156,7 @@ function getAttendanceLogRecords($conn, $month = '', $from = '', $to = '', $bran
     $hasLngIn     = function_exists('db_has_column') ? db_has_column($conn, 'attendance', 'lng_in') : true;
     $hasLatOut    = function_exists('db_has_column') ? db_has_column($conn, 'attendance', 'lat_out') : true;
     $hasLngOut    = function_exists('db_has_column') ? db_has_column($conn, 'attendance', 'lng_out') : true;
+    $hasFwTable   = function_exists('db_has_table') ? db_has_table($conn, 'field_work_comments') : false;
 
     $photoInExpr   = $hasPhotoIn ? "(a.photo_in IS NOT NULL AND a.photo_in != '')" : "0";
     $photoOutExpr  = $hasPhotoOut ? "(a.photo_out IS NOT NULL AND a.photo_out != '')" : "0";
@@ -168,6 +169,9 @@ function getAttendanceLogRecords($conn, $month = '', $from = '', $to = '', $bran
     $lngInExpr     = $hasLngIn ? "a.lng_in" : "NULL";
     $latOutExpr    = $hasLatOut ? "a.lat_out" : "NULL";
     $lngOutExpr    = $hasLngOut ? "a.lng_out" : "NULL";
+    $fwCommentExpr = $hasFwTable
+        ? "(SELECT GROUP_CONCAT(fw.comment ORDER BY fw.created_at ASC SEPARATOR ' | ') FROM field_work_comments fw WHERE fw.staff_id = a.staff_id AND DATE(fw.created_at) = DATE(a.clock_in))"
+        : "NULL";
 
     $sql = "SELECT a.id, a.staff_id, a.clock_in, a.clock_out, a.status, a.source, a.total_hours,
                    {$photoInExpr} AS has_photo_in,
@@ -177,6 +181,7 @@ function getAttendanceLogRecords($conn, $month = '', $from = '', $to = '', $bran
                    {$geoExpr} AS is_geofenced,
                    {$workModeExpr} AS work_mode,
                    {$wfhTaskExpr} AS wfh_task,
+                   {$fwCommentExpr} AS field_comment,
                    {$latInExpr} AS lat_in,
                    {$lngInExpr} AS lng_in,
                    {$latOutExpr} AS lat_out,
@@ -231,7 +236,13 @@ function getAttendanceLogRecords($conn, $month = '', $from = '', $to = '', $bran
                 $wModeLabel = 'Branch Office';
             }
 
-            $wfhTask = !empty($row['wfh_task']) ? $row['wfh_task'] : '—';
+            $wfhTaskRaw   = trim((string)($row['wfh_task'] ?? ''));
+            $fieldNoteRaw = trim((string)($row['field_comment'] ?? ''));
+            $wfhTask      = $wfhTaskRaw !== '' ? $wfhTaskRaw : '—';
+            $commentParts = [];
+            if ($fieldNoteRaw !== '') $commentParts[] = $fieldNoteRaw;
+            if ($wfhTaskRaw !== '')   $commentParts[] = $wfhTaskRaw;
+            $combinedComment = !empty($commentParts) ? implode(' | ', $commentParts) : '—';
 
             $clockInGps = (!empty($row['lat_in']) && !empty($row['lng_in']))
                 ? "https://www.google.com/maps?q=" . $row['lat_in'] . "," . $row['lng_in']
@@ -261,6 +272,7 @@ function getAttendanceLogRecords($conn, $month = '', $from = '', $to = '', $bran
                 'Clock Out GPS'        => $clockOutGps,
                 'Total Hours'          => $hours,
                 'Status'               => $status,
+                'Comment / Reason'     => $combinedComment,
                 'Clock Method'         => $src,
                 'WFH Daily Task / Note'=> $wfhTask,
                 'Geofenced Verified'   => $geofenced,

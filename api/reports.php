@@ -293,9 +293,15 @@ if (!empty($selected_staff_id)) {
 
   <?php
   // ── PREPARE DATA QUERY ──────────────────────────────────────────
+  $hasFwTable = function_exists('db_has_table') ? db_has_table($conn, 'field_work_comments') : false;
+  $fwExpr = $hasFwTable
+      ? "(SELECT GROUP_CONCAT(fw.comment ORDER BY fw.created_at ASC SEPARATOR ' | ') FROM field_work_comments fw WHERE fw.staff_id = a.staff_id AND DATE(fw.created_at) = DATE(a.clock_in))"
+      : "NULL";
+
   $query = "SELECT a.id, a.staff_id, s.full_name, s.department, s.branch, s.job_title,
                    a.clock_in, a.clock_out, a.source, a.status, a.total_hours, a.branch_in, a.branch_out,
-                   a.lat_in, a.lng_in, a.lat_out, a.lng_out, a.work_mode, a.wfh_task
+                   a.lat_in, a.lng_in, a.lat_out, a.lng_out, a.work_mode, a.wfh_task,
+                   {$fwExpr} AS field_comment
             FROM attendance a
             JOIN staff s ON a.staff_id = s.staff_id WHERE s.deleted_at IS NULL";
   $params = [];
@@ -455,6 +461,7 @@ if (!empty($selected_staff_id)) {
             <th style="padding:14px 16px; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; color:#475569;">Method</th>
             <th style="padding:14px 16px; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; color:#475569;">Status</th>
             <th style="padding:14px 16px; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; color:#475569;">Total Hours</th>
+            <th style="padding:14px 16px; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; color:#475569; min-width:170px;">Comment / Reason</th>
           </tr>
         </thead>
         <tbody>
@@ -518,11 +525,24 @@ if (!empty($selected_staff_id)) {
             } else {
                 $modeBadge = "<span class='badge' style='background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;font-weight:700;font-size:11px;'>🏢 OFFICE</span>";
             }
-            if (!empty($row['wfh_task'])) {
-                $taskEsc = htmlspecialchars($row['wfh_task']);
-                $shortTask = htmlspecialchars(mb_strimwidth($row['wfh_task'], 0, 26, '…'));
-                $modeBadge .= "<div style='font-size:10px;color:#475569;margin-top:2px;' title='{$taskEsc}'>📝 {$shortTask}</div>";
+
+            // Build dedicated Comment / Reason cell (combines Field Work / Hospital / Early Out + WFH Task)
+            $commentBadges = [];
+            $fwNote = trim((string)($row['field_comment'] ?? ''));
+            $wfhNote = trim((string)($row['wfh_task'] ?? ''));
+            if ($fwNote !== '') {
+                $fwEsc = htmlspecialchars($fwNote);
+                $commentBadges[] = "<div style='display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:3px 8px;border-radius:8px;font-size:11.5px;font-weight:700;line-height:1.35;margin-bottom:3px;' title='Field Work / Early or Missed Clock-Out Reason'>🏃 {$fwEsc}</div>";
             }
+            if ($wfhNote !== '') {
+                $taskEsc = htmlspecialchars($wfhNote);
+                $tagIcon = ($wMode === 'wfh' || $wMode === 'hybrid') ? '📝' : '💬';
+                $bgCol   = ($wMode === 'wfh' || $wMode === 'hybrid') ? '#e0f2fe' : '#f1f5f9';
+                $txtCol  = ($wMode === 'wfh' || $wMode === 'hybrid') ? '#0369a1' : '#334155';
+                $brdCol  = ($wMode === 'wfh' || $wMode === 'hybrid') ? '#bae6fd' : '#cbd5e1';
+                $commentBadges[] = "<div style='display:inline-block;background:{$bgCol};color:{$txtCol};border:1px solid {$brdCol};padding:3px 8px;border-radius:8px;font-size:11.5px;font-weight:600;line-height:1.35;' title='{$taskEsc}'>{$tagIcon} {$taskEsc}</div>";
+            }
+            $commentCellHtml = !empty($commentBadges) ? implode('<br>', $commentBadges) : "<span style='color:#94a3b8;'>—</span>";
 
             echo "<tr>
                     <td data-label='Log ID' style='padding:12px 16px;'>{$row['id']}</td>
@@ -536,10 +556,11 @@ if (!empty($selected_staff_id)) {
                     <td data-label='Method' style='padding:12px 16px;'><span class='badge {$srcBadgeClass}' style='font-size:11px; font-weight:700;'>{$srcLabel}</span></td>
                     <td data-label='Status' style='padding:12px 16px;' class='status {$statusClass}'>" . (($row['status'] ?? 'In') === 'missed_out' ? 'missed(clockout)' : ($row['status'] ?? 'In')) . "</td>
                     <td data-label='Total Hours' style='padding:12px 16px;'><strong>{$hoursFormatted}</strong></td>
+                    <td data-label='Comment / Reason' style='padding:12px 16px; max-width:240px;'>{$commentCellHtml}</td>
                   </tr>";
         }
     } else {
-        echo "<tr><td colspan='11' style='text-align:center;padding:36px;color:#94a3b8;'>No attendance records found for the selected criteria.</td></tr>";
+        echo "<tr><td colspan='12' style='text-align:center;padding:36px;color:#94a3b8;'>No attendance records found for the selected criteria.</td></tr>";
     }
 
     if (isset($stmt) && $stmt instanceof mysqli_stmt) {
