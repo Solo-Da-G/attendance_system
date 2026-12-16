@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TDSAttendance" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/tds_primary</item>
+        <item name="colorPrimaryDark">@color/tds_primary_dark</item>
+        <item name="android:windowBackground">@color/tds_bg_dark</item>
+    </style>
+
+    <style name="Theme.TDSAttendance.Splash" parent="Theme.TDSAttendance">
+        <item name="android:windowBackground">@color/tds_bg_dark</item>
+        <item name="android:statusBarColor">@color/tds_primary_dark</item>
+        <item name="android:navigationBarColor">@color/tds_bg_dark</item>
+    </style>
+
+    <style name="Theme.TDSAttendance.Transparent" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+
+    <style name="Theme.TDSAttendance.AlarmFullScreen" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/tds_alarm_red_dark</item>
+        <item name="android:statusBarColor">@color/tds_alarm_red_dark</item>
+        <item name="android:navigationBarColor">@color/tds_alarm_red_dark</item>
+        <item name="android:windowFullscreen">false</item>
+    </style>
+</resources>

@@ -1,0 +1,94 @@
+name: Build TDS Attendance Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_apk:
+        description: 'Commit built APK directly to asset/app/TDS_Attendance.apk'
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - 'android-app/**'
+      - 'asset/audio/tds-alarm-ringtone.wav'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Sync latest audio and icon assets into Android project
+        run: |
+          mkdir -p android-app/app/src/main/res/raw
+          mkdir -p android-app/app/src/main/res/mipmap-xxxhdpi
+          mkdir -p android-app/app/src/main/res/drawable
+          cp -f asset/audio/tds-alarm-ringtone.wav android-app/app/src/main/res/raw/tds_alarm_ringtone.wav
+          cp -f asset/img/icon-512.png android-app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+          cp -f asset/img/notif-badge-96.png android-app/app/src/main/res/drawable/ic_notif_bell.png
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Release APK
+        working-directory: android-app
+        env:
+          TDS_KEYSTORE_PATH: ${{ github.workspace }}/asset/app/signing.keystore
+          TDS_KEYSTORE_PASSWORD: ${{ secrets.TDS_KEYSTORE_PASSWORD }}
+          TDS_KEY_ALIAS: ${{ secrets.TDS_KEY_ALIAS || 'tds-attendance-key' }}
+          TDS_KEY_PASSWORD: ${{ secrets.TDS_KEY_PASSWORD || secrets.TDS_KEYSTORE_PASSWORD }}
+        run: |
+          gradle assembleRelease --no-daemon
+
+      - name: Verify APK output
+        run: |
+          APK_PATH="android-app/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            APK_PATH="android-app/app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
+          ls -lh "$APK_PATH"
+          cp -f "$APK_PATH" TDS_Attendance.apk
+          if [ -n "${{ secrets.TDS_KEYSTORE_PASSWORD }}" ]; then
+            echo "SIGNED_MODE=release" >> "$GITHUB_ENV"
+          else
+            echo "SIGNED_MODE=debug" >> "$GITHUB_ENV"
+            echo "⚠️ Notice: TDS_KEYSTORE_PASSWORD secret is not set yet, so Gradle used debug signing. Add TDS_KEYSTORE_PASSWORD in GitHub Repo Settings → Secrets → Actions to sign with your production keystore!" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload TDS_Attendance.apk Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TDS_Attendance-apk
+          path: TDS_Attendance.apk
+          retention-days: 30
+
+      - name: Commit signed APK to asset/app/TDS_Attendance.apk
+        if: ${{ env.SIGNED_MODE == 'release' && (github.event_name != 'workflow_dispatch' || inputs.commit_apk == true) }}
+        run: |
+          cp -f TDS_Attendance.apk asset/app/TDS_Attendance.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add asset/app/TDS_Attendance.apk
+          if git diff --cached --quiet; then
+            echo "No APK changes to commit."
+          else
+            git commit -m "chore(apk): update signed TDS_Attendance.apk v2 [skip ci]"
+            git push
+          fi

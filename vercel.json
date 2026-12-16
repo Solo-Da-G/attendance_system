@@ -17,6 +17,15 @@
           "value": "public, max-age=604800"
         }
       ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
     }
   ],
   "functions": {
@@ -25,6 +34,10 @@
     }
   },
   "routes": [
+    {
+      "src": "/\\.well-known/(.*)",
+      "dest": "/.well-known/$1"
+    },
     {
       "src": "/asset/(.*)",
       "dest": "/asset/$1"

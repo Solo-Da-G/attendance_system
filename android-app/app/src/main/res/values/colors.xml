@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tds_primary">#10439F</color>
+    <color name="tds_primary_dark">#0B193D</color>
+    <color name="tds_bg_dark">#060D1F</color>
+    <color name="tds_alarm_red">#DC2626</color>
+    <color name="tds_alarm_red_dark">#7F1D1D</color>
+    <color name="tds_alarm_blue">#1D4ED8</color>
+    <color name="tds_alarm_blue_dark">#0C2D6B</color>
+    <color name="white">#FFFFFF</color>
+</resources>

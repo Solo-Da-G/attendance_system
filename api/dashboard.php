@@ -1,6 +1,11 @@
 <?php
 include(__DIR__ . "/includes/config.php");
 
+// Preserve native Android APK marker across login redirect (no effect on web/iPhone/desktop)
+if (isset($_GET['tds_apk']) && $_GET['tds_apk'] === '2') {
+    $_SESSION['tds_apk_v2'] = '1';
+}
+
 // Redirect to login if not authenticated
 if (!isset($_SESSION['admin_id']) && !isset($_SESSION['staff_id'])) {
     header("Location: index.php");
@@ -1084,6 +1089,20 @@ if ($staff_id) {
     <!-- Hidden date string element for JS clock updater -->
     <span id="liveDateStr" style="display:none;"></span>
 
+    <!-- Native Android APK Loud Alarm Engine Bar (Shown ONLY inside TDS_Attendance.apk v2+) -->
+    <div id="nativeApkAlarmBar" style="display:none; background:linear-gradient(135deg, rgba(16,67,159,0.10), rgba(16,185,129,0.10)); border:1.5px solid rgba(16,67,159,0.35); border-radius:14px; padding:12px 16px; margin-bottom:16px; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:13px; color:#0f172a;">
+        <div style="display:flex; align-items:center; gap:10px;">
+            <span id="nativeApkAlarmIcon" style="font-size:20px;">🚨</span>
+            <div id="nativeApkAlarmText">
+                <strong>Built-In Loud Android Alarm Ready</strong> — tap once to enable exact lock-screen pop-up alarms with loud siren.
+            </div>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <button type="button" id="btnPairNativeAlarm" onclick="pairNativeAndroidAlarm()" style="background:#dc2626; color:#fff; border:none; border-radius:9px; padding:8px 14px; font-size:12.5px; font-weight:800; cursor:pointer; box-shadow:0 4px 12px rgba(220,38,38,0.28);">🔔 Activate Loud Native Alarm</button>
+            <button type="button" id="btnTestNativeAlarm" onclick="triggerNativeAndroidAlarmTest()" style="display:none; background:#059669; color:#fff; border:none; border-radius:9px; padding:8px 14px; font-size:12.5px; font-weight:800; cursor:pointer;">🔊 Test Loud Native Alarm (6s)</button>
+        </div>
+    </div>
+
     <!-- Web Push Attendance Alarm Banner -->
     <div id="webPushPromptBanner" class="web-push-prompt-banner" style="display:none;">
         <div class="web-push-prompt-content">
@@ -1104,8 +1123,9 @@ if ($staff_id) {
             <span>🔔</span>
             <span id="webPushActiveText"><strong>Background Attendance Alarms Active</strong> — alerts will pop up even when the app is closed.</span>
         </div>
-        <div style="display:flex; gap:8px; align-items:center;">
-            <button type="button" onclick="sendTestBackgroundAlarm()" style="background:#059669; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:700; cursor:pointer;">🧪 Test Alarm Push</button>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <button type="button" onclick="openLoudAlarmSetupModal()" style="background:#10439f; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:700; cursor:pointer;">🔊 Loud Pop-Up Setup</button>
+            <button type="button" id="btnBgAlarmTest" onclick="sendBackgroundDelayedAlarmTest()" style="background:#059669; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:700; cursor:pointer;">📲 Test in Background (6s)</button>
         </div>
     </div>
 
@@ -2180,6 +2200,69 @@ if ($staff_id) {
       </div>
   </div>
 
+  <!-- Loud Background Pop-Up & Ringtone Setup Modal (Samsung / Android / iPhone) -->
+  <div id="loudAlarmSetupModal" class="att-reminder-modal-overlay" style="display:none; z-index:100002; overflow-y:auto; padding:16px;" role="dialog" aria-modal="true">
+      <div class="att-reminder-card" style="max-width:470px; max-height:92vh; overflow-y:auto; text-align:left; border:2px solid rgba(16,67,159,0.3); position:relative;">
+          <button type="button" onclick="closeLoudAlarmSetupModal()" aria-label="Close" style="position:absolute; top:14px; right:16px; background:#f1f5f9; color:#334155; border:none; width:32px; height:32px; border-radius:50%; font-size:20px; font-weight:700; cursor:pointer; line-height:1;">&times;</button>
+
+          <div style="text-align:center; margin-bottom:14px;">
+              <div style="display:inline-flex; align-items:center; justify-content:center; width:56px; height:56px; border-radius:16px; background:linear-gradient(135deg,#dc2626,#b91c1c); color:#fff; font-size:28px; margin-bottom:8px; box-shadow:0 8px 20px rgba(220,38,38,0.28);">🔊</div>
+              <div style="font-size:11px; font-weight:800; letter-spacing:0.6px; color:#b91c1c; background:#fef2f2; border:1px solid #fecaca; display:inline-block; padding:4px 10px; border-radius:999px; margin-bottom:6px;">BACKGROUND POP-UP &amp; LOUD SOUND</div>
+              <h3 style="margin:0 0 6px; font-size:1.22rem; font-weight:800; color:#0f172a;">Make Background Alarms Loud &amp; Pop Up</h3>
+              <p style="margin:0; font-size:12.8px; color:#475569; line-height:1.5;">
+                  On Android/Samsung phones, Chrome defaults web alerts to <strong>silent tray delivery</strong> (no pop-up banner &amp; short ping). Do this <strong>15-second setup once</strong> so alarms pop over every app with a loud siren even when closed:
+              </p>
+          </div>
+
+          <!-- Step 1: Download & Preview Loud Alarm Tone -->
+          <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:14px; padding:12px 14px; margin-bottom:12px;">
+              <div style="font-size:13px; font-weight:800; color:#9a3412; margin-bottom:6px;">Step 1: Get the Loud 6-Second TDS Alarm Tone</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <a href="/asset/audio/tds-alarm-ringtone.wav" download="TDS_Attendance_Alarm.wav" style="flex:1; min-width:160px; display:inline-flex; align-items:center; justify-content:center; gap:6px; background:#ea580c; color:#fff; text-decoration:none; padding:9px 12px; border-radius:10px; font-size:12.5px; font-weight:800; box-shadow:0 4px 12px rgba(234,88,12,0.25);">
+                      ⬇️ Download Loud Alarm Tone
+                  </a>
+                  <button type="button" id="btnPreviewAlarmTone" onclick="togglePreviewAlarmTone()" style="background:#fff; color:#9a3412; border:1.5px solid #fdba74; border-radius:10px; padding:9px 12px; font-size:12.5px; font-weight:800; cursor:pointer;">
+                      ▶ Preview
+                  </button>
+              </div>
+          </div>
+
+          <!-- Step 2: Android / Samsung Notification Categories -->
+          <div id="loudSetupAndroidSteps" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:14px; padding:12px 14px; margin-bottom:12px; font-size:12.8px; color:#334155; line-height:1.6;">
+              <div style="font-size:13px; font-weight:800; color:#0f172a; margin-bottom:6px;">Step 2: Turn ON Pop-Up &amp; Loud Sound (Samsung / Android)</div>
+              <div>1. Open <strong>Phone Settings &rarr; Apps &rarr; TDS Attendance &rarr; Notifications</strong>.</div>
+              <div>2. Scroll to the bottom and tap <strong>Notification categories</strong>.</div>
+              <div>3. Tap the site category (<strong>Sites</strong> / <strong>General</strong> / <strong>Notifications</strong>).</div>
+              <div>4. Turn <strong>ON</strong> <strong style="color:#10439f;">Show as pop-up</strong> (or <em>Pop on screen</em>) &amp; <strong>Vibrate</strong>.</div>
+              <div>5. Tap <strong>Sound</strong> &rarr; choose <strong>TDS_Attendance_Alarm</strong> (or your loudest alarm ringtone).</div>
+              <div style="margin-top:6px; font-size:11.5px; color:#64748b;"><em>Tip: On Samsung, if you don't see "Notification categories", enable Settings &rarr; Notifications &rarr; Advanced settings &rarr; Manage notification categories for each app.</em></div>
+          </div>
+
+          <div id="loudSetupIosSteps" style="display:none; background:#f0f9ff; border:1px solid #bae6fd; border-radius:14px; padding:12px 14px; margin-bottom:12px; font-size:12.8px; color:#0c4a6e; line-height:1.6;">
+              <div style="font-size:13px; font-weight:800; margin-bottom:6px;">iPhone / iPad Settings</div>
+              <div>1. Open <strong>iPhone Settings &rarr; Notifications &rarr; TDS Attendance</strong>.</div>
+              <div>2. Turn <strong>ON</strong> Allow Notifications, Lock Screen, Notification Centre, Banners &amp; <strong>Sounds</strong>.</div>
+              <div>3. Set <strong>Banner Style</strong> to <strong>Persistent</strong> so the alert stays on screen until you tap it.</div>
+          </div>
+
+          <!-- Step 3: Real Background Test -->
+          <div style="background:#ecfdf5; border:1px solid #a7f3d0; border-radius:14px; padding:12px 14px; margin-bottom:14px;">
+              <div style="font-size:13px; font-weight:800; color:#065f46; margin-bottom:4px;">Step 3: Test While App Is Closed (6-Second Countdown)</div>
+              <div style="font-size:12px; color:#047857; margin-bottom:10px; line-height:1.45;">
+                  Tap the button below, then <strong>immediately press your Home button or lock your screen</strong>. In 6 seconds, your phone will fire a real background alarm!
+              </div>
+              <div id="loudSetupTestStatus" style="display:none; padding:8px 10px; border-radius:8px; font-size:12.5px; font-weight:700; margin-bottom:8px;"></div>
+              <button type="button" id="btnModalBgTest" onclick="sendBackgroundDelayedAlarmTest(true)" style="width:100%; padding:12px; border:none; border-radius:11px; background:linear-gradient(135deg,#059669,#047857); color:#fff; font-size:13.5px; font-weight:800; cursor:pointer; box-shadow:0 6px 16px rgba(5,150,105,0.28);">
+                  📲 Send Background Pop-Up Test (6s)
+              </button>
+          </div>
+
+          <button type="button" onclick="closeLoudAlarmSetupModal()" style="width:100%; padding:10px; border:1px solid #cbd5e1; border-radius:10px; background:#fff; color:#334155; font-size:13px; font-weight:700; cursor:pointer;">
+              Done
+          </button>
+      </div>
+  </div>
+
 <?php if ($staff_id): ?>
 <script src="/asset/js/face-api.min.js?v=<?php echo $face_api_version; ?>"></script>
 <script src="/asset/js/clock-face.js?v=<?php echo $clock_face_version; ?>"></script>
@@ -2586,9 +2669,13 @@ if ($staff_id) {
                 if (window.TDSAudio) {
                     if (action === 'clock_out' || (data.message && data.message.toLowerCase().includes('out'))) {
                         TDSAudio.playClockOut();
+                        if (typeof clearSystemAlarmNotifications === 'function') clearSystemAlarmNotifications();
                     } else {
                         TDSAudio.playClockIn();
+                        if (typeof clearSystemAlarmNotifications === 'function') clearSystemAlarmNotifications('clock_in');
                     }
+                } else if (typeof clearSystemAlarmNotifications === 'function') {
+                    clearSystemAlarmNotifications();
                 }
                 setTimeout(() => location.reload(), 1500);
             } else if (data.status === 'warning') {
@@ -3606,9 +3693,13 @@ async function processBiometricClock() {
         if (window.TDSAudio) {
             if (res.action === 'clock_out' || (res.message && res.message.toLowerCase().includes('out'))) {
                 TDSAudio.playClockOut();
+                if (typeof clearSystemAlarmNotifications === 'function') clearSystemAlarmNotifications();
             } else {
                 TDSAudio.playClockIn();
+                if (typeof clearSystemAlarmNotifications === 'function') clearSystemAlarmNotifications('clock_in');
             }
+        } else if (typeof clearSystemAlarmNotifications === 'function') {
+            clearSystemAlarmNotifications();
         }
         setTimeout(() => location.reload(), 900);
     } catch (err) {
@@ -3965,22 +4056,48 @@ function urlBase64ToUint8Array(base64String) {
     return outputArray;
 }
 
+// Clear stale attendance alarm notifications from the phone notification tray
+async function clearSystemAlarmNotifications(alarmType = null) {
+    try {
+        if ('serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.ready;
+            if (reg && reg.active) {
+                reg.active.postMessage({ type: 'CLEAR_ATTENDANCE_ALARMS', alarmType: alarmType });
+            }
+            if (reg && reg.getNotifications) {
+                const list = await reg.getNotifications();
+                list.forEach((n) => {
+                    const tag = String(n.tag || '');
+                    const nType = n.data && n.data.type ? n.data.type : null;
+                    if ((tag.startsWith('tds-alarm-') || tag.startsWith('tds-attendance-alarm-')) &&
+                        (!alarmType || nType === alarmType || tag.includes(alarmType))) {
+                        n.close();
+                    }
+                });
+            }
+        }
+    } catch (_) {}
+}
+
 // Fire native OS notification even if user is in another tab/app
 async function fireSystemAlarmNotification(type, title, body) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const bannerImage = type === 'clock_out' ? '/asset/img/alarm-banner-out.png' : '/asset/img/alarm-banner-in.png';
     try {
         if ('serviceWorker' in navigator) {
             const reg = await navigator.serviceWorker.ready;
             if (reg && reg.showNotification) {
+                await clearSystemAlarmNotifications();
                 await reg.showNotification(title, {
                     body: body,
                     icon: '/asset/img/icon-192.png',
-                    badge: '/asset/img/icon-192.png',
-                    tag: 'tds-attendance-alarm-' + type,
+                    badge: '/asset/img/notif-badge-96.png',
+                    image: bannerImage,
+                    tag: 'tds-alarm-' + type + '-local-' + (Date.now() % 100000),
                     renotify: true,
                     requireInteraction: true,
                     silent: false,
-                    vibrate: [500, 200, 500, 200, 800, 200, 500],
+                    vibrate: [700, 180, 700, 180, 1000, 220, 700, 180, 700, 180, 1000],
                     data: { url: '/api/dashboard.php?alarm_action=' + type, type: type },
                     actions: [
                         { action: 'clock_now', title: type === 'clock_out' ? '👆 Clock Out Now' : '👆 Clock In Now' },
@@ -4071,6 +4188,11 @@ async function syncLiveAttendanceState() {
             USER_ATTENDANCE_STATE.clockedIn = !!data.clocked_in;
             USER_ATTENDANCE_STATE.clockedOut = !!data.clocked_out;
             if (data.clock_in_time) USER_ATTENDANCE_STATE.clockInTime = data.clock_in_time;
+            if (USER_ATTENDANCE_STATE.clockedOut) {
+                clearSystemAlarmNotifications();
+            } else if (USER_ATTENDANCE_STATE.clockedIn) {
+                clearSystemAlarmNotifications('clock_in');
+            }
         }
     } catch (_) {}
 }
@@ -4081,12 +4203,20 @@ function snoozeAttendanceReminder(minutes = 10) {
     if (alarmSnoozeTimeout) clearTimeout(alarmSnoozeTimeout);
     const wakeAt = Date.now() + (minutes * 60 * 1000);
     localStorage.setItem('tds_alarm_snooze_until_' + getTodayStorageKey(), String(wakeAt));
+    // Also persist snooze on server so a real background push fires ~10m later even if user closes the app
+    fetch('/api/push_subscribe.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        keepalive: true,
+        body: JSON.stringify({ action: 'snooze', type: snoozeType, minutes: minutes })
+    }).catch(() => {});
     showTopNotification(`⏰ Alarm snoozed for ${minutes} minutes. We will remind you again if you haven't clocked ${snoozeType === 'clock_out' ? 'out' : 'in'}.`, true);
     alarmSnoozeTimeout = setTimeout(async () => {
         await syncLiveAttendanceState();
         if ((snoozeType === 'clock_in' && !USER_ATTENDANCE_STATE.clockedIn) ||
             (snoozeType === 'clock_out' && USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut)) {
-            showAttendanceReminderModal(snoozeType, 'snooze_ring', true);
+            showAttendanceReminderModal(snoozeType, 'snooze_ring', document.visibilityState !== 'visible');
         }
     }, minutes * 60 * 1000);
 }
@@ -4171,7 +4301,8 @@ async function checkAttendanceReminders() {
                                     (targetType === 'clock_out' && USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut);
             if (stillNeedsAlert) {
                 localStorage.setItem('tds_alarm_' + todayKey + '_' + targetSlot, '1');
-                showAttendanceReminderModal(targetType, targetSlot, true);
+                // Only fire OS notification here if tab is NOT visible (visible tab rings loud in-app modal directly without creating duplicate tray alerts)
+                showAttendanceReminderModal(targetType, targetSlot, document.visibilityState !== 'visible');
             }
         } finally {
             isCheckingReminders = false;
@@ -4353,6 +4484,111 @@ async function sendTestBackgroundAlarm() {
     }
 }
 
+// ── Loud Background Pop-Up & Ringtone Setup Modal + Real 6s Background Test ──
+let previewAlarmAudioEl = null;
+
+function openLoudAlarmSetupModal() {
+    const modal = document.getElementById('loudAlarmSetupModal');
+    if (!modal) return;
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const androidBox = document.getElementById('loudSetupAndroidSteps');
+    const iosBox = document.getElementById('loudSetupIosSteps');
+    if (androidBox) androidBox.style.display = isIOS ? 'none' : 'block';
+    if (iosBox) iosBox.style.display = isIOS ? 'block' : 'none';
+    modal.style.display = 'flex';
+}
+
+function closeLoudAlarmSetupModal() {
+    const modal = document.getElementById('loudAlarmSetupModal');
+    if (modal) modal.style.display = 'none';
+    if (previewAlarmAudioEl) {
+        try { previewAlarmAudioEl.pause(); previewAlarmAudioEl.currentTime = 0; } catch (_) {}
+    }
+    const btn = document.getElementById('btnPreviewAlarmTone');
+    if (btn) btn.textContent = '▶ Preview';
+}
+
+function togglePreviewAlarmTone() {
+    const btn = document.getElementById('btnPreviewAlarmTone');
+    if (!previewAlarmAudioEl) {
+        previewAlarmAudioEl = new Audio('/asset/audio/tds-alarm-ringtone.wav');
+        previewAlarmAudioEl.addEventListener('ended', () => {
+            if (btn) btn.textContent = '▶ Preview';
+        });
+    }
+    if (!previewAlarmAudioEl.paused) {
+        previewAlarmAudioEl.pause();
+        previewAlarmAudioEl.currentTime = 0;
+        if (btn) btn.textContent = '▶ Preview';
+    } else {
+        previewAlarmAudioEl.currentTime = 0;
+        previewAlarmAudioEl.play().then(() => {
+            if (btn) btn.textContent = '⏹ Stop';
+        }).catch(() => {
+            if (window.TDSAudio) TDSAudio.playAlarmBurst();
+        });
+    }
+}
+
+async function sendBackgroundDelayedAlarmTest(fromModal = false) {
+    const type = (USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut) ? 'clock_out' : 'clock_in';
+    const barBtn = document.getElementById('btnBgAlarmTest');
+    const modalBtn = document.getElementById('btnModalBgTest');
+    const statusBox = document.getElementById('loudSetupTestStatus');
+
+    const setStatus = (msg, isOk) => {
+        if (fromModal && statusBox) {
+            statusBox.style.display = 'block';
+            statusBox.style.background = isOk ? '#d1fae5' : '#fee2e2';
+            statusBox.style.color = isOk ? '#065f46' : '#991b1b';
+            statusBox.textContent = msg;
+        } else {
+            showTopNotification(msg, isOk);
+        }
+    };
+
+    if (barBtn) barBtn.disabled = true;
+    if (modalBtn) modalBtn.disabled = true;
+
+    try {
+        // Ensure device is subscribed first
+        await registerVapidPushSubscription(true);
+
+        // Start 6-second server-side delayed push using keepalive so it STILL fires after user presses Home or locks screen!
+        setStatus('⏳ Press HOME or LOCK your phone NOW! Background alarm arriving in 6s…', true);
+        let secs = 6;
+        const cdTimer = setInterval(() => {
+            secs--;
+            if (secs > 0) {
+                if (modalBtn) modalBtn.textContent = `⏳ Lock Screen / Press Home (${secs}s)…`;
+                if (barBtn) barBtn.textContent = `⏳ Minimize Now (${secs}s)…`;
+            } else {
+                clearInterval(cdTimer);
+            }
+        }, 1000);
+
+        const res = await fetch('/api/push_subscribe.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            keepalive: true,
+            body: JSON.stringify({ action: 'test_self', type: type, delay: 6 })
+        });
+        clearInterval(cdTimer);
+        const data = await res.json();
+        if (data && data.status === 'success') {
+            setStatus('✅ Background alarm delivered! If it did NOT pop up loudly, check Step 2 (Notification categories → Show as pop-up & Sound).', true);
+        } else {
+            setStatus((data && data.message) || '⚠️ Could not deliver background test push.', false);
+        }
+    } catch (e) {
+        setStatus('❌ Background test request interrupted. Please try again.', false);
+    } finally {
+        if (barBtn) { barBtn.disabled = false; barBtn.textContent = '📲 Test in Background (6s)'; }
+        if (modalBtn) { modalBtn.disabled = false; modalBtn.textContent = '📲 Send Background Pop-Up Test (6s)'; }
+    }
+}
+
 function dismissPushPrompt() {
     const banner = document.getElementById('webPushPromptBanner');
     if (banner) banner.style.display = 'none';
@@ -4364,7 +4600,11 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', function(event) {
         const msg = event.data || {};
         if (msg.type === 'ATTENDANCE_ALARM_PUSH' && msg.payload) {
-            showAttendanceReminderModal(msg.payload.type || 'clock_in', msg.payload.slot || 'push', false);
+            // Only ring in-app looping alarm if tab is actively visible AND the push just arrived (<90s old)
+            const isFresh = !msg.payload.sentAt || (Date.now() - msg.payload.sentAt) < 90000;
+            if (document.visibilityState === 'visible' && isFresh) {
+                showAttendanceReminderModal(msg.payload.type || 'clock_in', msg.payload.slot || 'push', false);
+            }
         } else if (msg.type === 'ATTENDANCE_ALARM_SNOOZE') {
             snoozeAttendanceReminder(msg.minutes || 10);
         } else if (msg.type === 'ATTENDANCE_ALARM_FOCUS_CLOCK') {
@@ -4394,6 +4634,10 @@ function showOnboardStatus(text, isSuccess) {
 
 function maybeShowAlarmOnboardingPopup() {
     if (!USER_ATTENDANCE_STATE.isStaff || !ALARM_SCHEDULE.enabled || !ALARM_SCHEDULE.promptOnboard) return;
+    // Skip Web Push onboarding popup if native Android APK alarm engine is already paired
+    try {
+        if (isNativeAndroidApk() && localStorage.getItem('tds_native_apk_paired') === '1') return;
+    } catch (_) {}
     try {
         if (sessionStorage.getItem('tds_onboard_skipped_session') === '1') return;
     } catch (_) {}
@@ -4514,11 +4758,107 @@ async function handleOnboardEnableClick() {
     }
 }
 
+// ── Native Android APK v2 Loud Alarm Bridge (Strictly inactive on Desktop, iPhone & Browser) ──
+const IS_SERVER_NATIVE_APK = <?php echo (!empty($_SESSION['tds_apk_v2'])) ? 'true' : 'false'; ?>;
+
+function isNativeAndroidApk() {
+    const isAndroid = /Android/i.test(navigator.userAgent || '');
+    if (!isAndroid) return false;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tds_apk') === '2' || IS_SERVER_NATIVE_APK) {
+        try { localStorage.setItem('tds_native_apk_v2', '1'); } catch (_) {}
+        return true;
+    }
+    try { return localStorage.getItem('tds_native_apk_v2') === '1'; } catch (_) { return false; }
+}
+
+function initNativeAndroidAlarmBar() {
+    if (!USER_ATTENDANCE_STATE.isStaff || !isNativeAndroidApk()) return;
+    const bar = document.getElementById('nativeApkAlarmBar');
+    if (!bar) return;
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('native_paired') === '1') {
+        try { localStorage.setItem('tds_native_apk_paired', '1'); } catch (_) {}
+    }
+
+    const isPaired = (() => {
+        try { return localStorage.getItem('tds_native_apk_paired') === '1'; } catch (_) { return false; }
+    })();
+
+    const iconEl = document.getElementById('nativeApkAlarmIcon');
+    const textEl = document.getElementById('nativeApkAlarmText');
+    const pairBtn = document.getElementById('btnPairNativeAlarm');
+    const testBtn = document.getElementById('btnTestNativeAlarm');
+
+    bar.style.display = 'flex';
+    if (isPaired) {
+        bar.style.background = 'rgba(16,185,129,0.11)';
+        bar.style.borderColor = 'rgba(16,185,129,0.4)';
+        if (iconEl) iconEl.textContent = '✅';
+        if (textEl) textEl.innerHTML = '<strong>Loud Native Android Alarm Active</strong> — exact lock-screen pop-up &amp; loud siren enabled automatically.';
+        if (pairBtn) {
+            pairBtn.textContent = '🔄 Re-Sync Schedule';
+            pairBtn.style.background = '#10439f';
+            pairBtn.style.boxShadow = 'none';
+        }
+        if (testBtn) testBtn.style.display = 'inline-block';
+        // Hide redundant Web Push bar once native engine is active so UI stays crisp
+        const wpBanner = document.getElementById('webPushPromptBanner');
+        const wpActive = document.getElementById('webPushActiveBar');
+        if (wpBanner) wpBanner.style.display = 'none';
+        if (wpActive) wpActive.style.display = 'none';
+    }
+}
+
+async function pairNativeAndroidAlarm() {
+    const btn = document.getElementById('btnPairNativeAlarm');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Connecting…'; }
+    try {
+        const res = await fetch('/api/mobile_alarm_api.php?action=issue_token&v=2.0.0', { credentials: 'include' });
+        const data = await res.json();
+        if (!data || data.status !== 'success' || !data.token) {
+            showTopNotification((data && data.message) || 'Could not issue native alarm token.', false);
+            return;
+        }
+        const deepLink = 'tdsattendance://pair?token=' + encodeURIComponent(data.token)
+            + '&staff=' + encodeURIComponent(data.staff_id || '')
+            + '&name=' + encodeURIComponent(data.staff_name || 'Staff Member');
+        window.location.href = deepLink;
+    } catch (e) {
+        showTopNotification('Could not connect to native alarm engine.', false);
+    } finally {
+        setTimeout(() => {
+            if (btn) { btn.disabled = false; btn.textContent = '🔔 Activate Loud Native Alarm'; }
+        }, 2500);
+    }
+}
+
+function triggerNativeAndroidAlarmTest() {
+    const type = (USER_ATTENDANCE_STATE.clockedIn && !USER_ATTENDANCE_STATE.clockedOut) ? 'clock_out' : 'clock_in';
+    window.location.href = 'tdsattendance://test-alarm?delay=6&type=' + encodeURIComponent(type);
+}
+
 // Start alarm monitor on dashboard load
 document.addEventListener('DOMContentLoaded', function() {
+    // Auto-clear stale alarm notifications from phone tray once user has clocked in or out
+    if (USER_ATTENDANCE_STATE.clockedOut) {
+        clearSystemAlarmNotifications();
+    } else if (USER_ATTENDANCE_STATE.clockedIn) {
+        clearSystemAlarmNotifications('clock_in');
+    }
+
+    const loudSetupModal = document.getElementById('loudAlarmSetupModal');
+    if (loudSetupModal) {
+        loudSetupModal.addEventListener('click', function(e) {
+            if (e.target === loudSetupModal) closeLoudAlarmSetupModal();
+        });
+    }
+
     checkAttendanceReminders();
     setInterval(checkAttendanceReminders, 20000);
     initPushNotificationBanner();
+    initNativeAndroidAlarmBar();
     setTimeout(maybeShowAlarmOnboardingPopup, 1200);
 
     // If user tapped a background push alarm notification to open the app, focus clocking card immediately

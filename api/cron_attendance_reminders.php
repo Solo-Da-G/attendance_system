@@ -128,13 +128,64 @@ if ($requestedSlot !== '') {
     }
 }
 
+// 0. Process any due background-snoozed alarms (tapped "Snooze 10m" from phone notification tray)
+$snoozeSentCount = 0;
+try {
+    $hasSnoozeTbl = $conn->query("SHOW TABLES LIKE 'reminder_snoozes'");
+    if ($hasSnoozeTbl && $hasSnoozeTbl->num_rows > 0) {
+        $dueRes = $conn->query("SELECT id, staff_id, alarm_type FROM `reminder_snoozes` WHERE sent = 0 AND wake_at <= NOW() ORDER BY id ASC LIMIT 50");
+        if ($dueRes && $dueRes->num_rows > 0) {
+            $snoozeRows = [];
+            while ($sr = $dueRes->fetch_assoc()) $snoozeRows[] = $sr;
+            foreach ($snoozeRows as $sr) {
+                $sid = $sr['staff_id'];
+                $sType = ($sr['alarm_type'] === 'clock_out') ? 'clock_out' : 'clock_in';
+                $stillPending = false;
+                $attChk = $conn->prepare("SELECT clock_in, clock_out FROM attendance WHERE staff_id = ? AND DATE(clock_in) = ? ORDER BY id DESC LIMIT 1");
+                if ($attChk) {
+                    $attChk->bind_param("ss", $sid, $today);
+                    $attChk->execute();
+                    $aRec = $attChk->get_result()->fetch_assoc();
+                    $attChk->close();
+                    $stillPending = ($sType === 'clock_in') ? empty($aRec) : (!empty($aRec) && empty($aRec['clock_out']));
+                }
+                if ($stillPending) {
+                    $sPayload = [
+                        'type'      => $sType,
+                        'slot'      => 'snooze_' . $sr['id'],
+                        'alarm'     => true,
+                        'title'     => $sType === 'clock_out'
+                            ? '🚨 SNOOZE ALARM: You Still Have Not Clocked Out!'
+                            : '🚨 SNOOZE ALARM: You Still Have Not Clocked In!',
+                        'body'      => $sType === 'clock_out'
+                            ? 'It is ' . date('h:i A') . ' — your 10-minute snooze is up. Tap now to clock out!'
+                            : 'It is ' . date('h:i A') . ' — your 10-minute snooze is up. Tap now to clock in!',
+                        'icon'      => '/asset/img/icon-192.png',
+                        'badge'     => '/asset/img/notif-badge-96.png',
+                        'image'     => $sType === 'clock_out' ? '/asset/img/alarm-banner-out.png' : '/asset/img/alarm-banner-in.png',
+                        'url'       => '/api/dashboard.php?alarm_action=' . $sType,
+                        'timestamp' => time(),
+                    ];
+                    $sRes = TDSWebPush::sendToStaff($conn, $sid, $sPayload, ['urgency' => 'high', 'ttl' => 1800]);
+                    if (($sRes['sent'] ?? 0) > 0) $snoozeSentCount++;
+                }
+                $mark = $conn->prepare("UPDATE `reminder_snoozes` SET sent = 1 WHERE id = ?");
+                if ($mark) { $rid = (int)$sr['id']; $mark->bind_param("i", $rid); $mark->execute(); $mark->close(); }
+            }
+        }
+    }
+} catch (Throwable $t) {}
+
 if ($slot === '') {
     echo json_encode([
-        'status'          => 'idle',
+        'status'          => $snoozeSentCount > 0 ? 'snooze_dispatched' : 'idle',
         'server_time'     => date('H:i'),
+        'snooze_sent'     => $snoozeSentCount,
         'clock_in_times'  => $clockInTimes,
         'clock_out_times' => $clockOutTimes,
-        'message'         => 'No scheduled reminder window active at ' . date('H:i') . '.',
+        'message'         => $snoozeSentCount > 0
+            ? "Dispatched {$snoozeSentCount} snoozed alarm reminder(s) at " . date('H:i') . '.'
+            : 'No scheduled reminder window active at ' . date('H:i') . '.',
     ]);
     exit;
 }
@@ -284,6 +335,7 @@ foreach ($targets as $staff) {
 }
 
 // 2. Fire ALL Web Push notifications simultaneously in parallel (~0.5s total for 30+ devices!)
+$bannerImage = ($type === 'clock_out') ? '/asset/img/alarm-banner-out.png' : '/asset/img/alarm-banner-in.png';
 $pushPayload = [
     'type'      => $type,
     'slot'      => $slot,
@@ -291,16 +343,18 @@ $pushPayload = [
     'title'     => $title,
     'body'      => $body,
     'icon'      => '/asset/img/icon-192.png',
-    'badge'     => '/asset/img/icon-192.png',
+    'badge'     => '/asset/img/notif-badge-96.png',
+    'image'     => $bannerImage,
     'url'       => '/api/dashboard.php?alarm_action=' . $type,
     'timestamp' => time(),
 ];
 
+$slotTopic = 'tds-' . substr(preg_replace('/[^a-zA-Z0-9_-]/', '', $slot), 0, 24);
 $batchPushResults = !empty($pendingStaffIds)
     ? TDSWebPush::sendBatchToStaffIds($conn, $pendingStaffIds, $pushPayload, [
         'urgency' => 'high',
         'ttl'     => 3600,
-        'topic'   => 'tds-alarm-' . $type,
+        'topic'   => $slotTopic,
     ])
     : [];
 

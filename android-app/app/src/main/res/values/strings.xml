@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TDS Attendance</string>
+    <string name="launch_url">https://attendance-system-delta-five.vercel.app/api/dashboard.php?tds_apk=2</string>
+    <string name="asset_statements">
+        [{
+            \"relation\": [\"delegate_permission/common.handle_all_urls\"],
+            \"target\": {
+                \"namespace\": \"web\",
+                \"site\": \"https://attendance-system-delta-five.vercel.app\"
+            }
+        }]
+    </string>
+</resources>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tds-attendance-v6';
+const CACHE_NAME = 'tds-attendance-v7';
 // Dedicated permanent cache for large AI Face Models (~7MB) — NEVER deleted on app updates!
 const MODEL_CACHE = 'tds-face-models-v1';
 
@@ -9,6 +9,9 @@ const ASSETS = [
   '/asset/img/icon-192.png',
   '/asset/img/icon-512.png',
   '/asset/img/icon-maskable-512.png',
+  '/asset/img/notif-badge-96.png',
+  '/asset/img/alarm-banner-in.png',
+  '/asset/img/alarm-banner-out.png',
   '/manifest.json'
 ];
 
@@ -84,8 +87,28 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Helper: show persistent alarm-style OS notification with unique per-slot tag so Android ALWAYS plays sound
-function showAlarmNotification(data) {
+// Helper: close stale attendance alarm notifications so the notification tray never stacks old duplicates
+async function clearExistingAlarmNotifications(filterType = null) {
+  try {
+    const existing = await self.registration.getNotifications();
+    let closedCount = 0;
+    for (const notif of existing) {
+      const tag = String(notif.tag || '');
+      const nType = notif.data && notif.data.type ? notif.data.type : null;
+      const isAlarm = tag.startsWith('tds-alarm-') || tag.startsWith('tds-attendance-alarm-');
+      if (isAlarm && (!filterType || nType === filterType || tag.includes(filterType))) {
+        notif.close();
+        closedCount++;
+      }
+    }
+    return closedCount;
+  } catch (_) {
+    return 0;
+  }
+}
+
+// Helper: show rich, high-visibility alarm OS notification (clears old duplicates first so Android ALWAYS alerts fresh)
+async function showAlarmNotification(data) {
   const type = data.type === 'clock_out' ? 'clock_out' : 'clock_in';
   const slotId = String(data.slot || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
   const title = data.title || (type === 'clock_out'
@@ -95,22 +118,35 @@ function showAlarmNotification(data) {
     ? 'It is close of work! Tap now to clock out before 7:00 PM.'
     : 'You have not clocked in yet today. Tap now to verify your attendance!');
   const targetUrl = data.url || ('/api/dashboard.php?alarm_action=' + type);
+  const bannerImage = data.image || (type === 'clock_out'
+    ? '/asset/img/alarm-banner-out.png'
+    : '/asset/img/alarm-banner-in.png');
+
+  // Clear previous stale alarm notifications first so Android triggers a brand-new heads-up alert & sound
+  const cleared = await clearExistingAlarmNotifications();
+  if (cleared > 0) {
+    await new Promise((r) => setTimeout(r, 120));
+  }
 
   const options = {
     body: body,
     icon: data.icon || '/asset/img/icon-192.png',
-    badge: data.badge || '/asset/img/icon-192.png',
-    // Unique tag per alarm slot forces Android (Samsung/Tecno/Infinix/Xiaomi) to play sound & heads-up alert every time
-    tag: 'tds-alarm-' + type + '-' + slotId,
+    // Proper transparent monochrome silhouette so Android status bar & notification circle show a crisp bell (never a gray square)
+    badge: data.badge || '/asset/img/notif-badge-96.png',
+    // Bold visual alarm card banner on Android Chrome & Windows notifications
+    image: bannerImage,
+    // Unique tag per delivery after clearing prior alerts guarantees fresh sound, vibration & heads-up pop-up
+    tag: 'tds-alarm-' + type + '-' + slotId + '-' + (Date.now() % 100000),
     renotify: true,
     silent: false,
     requireInteraction: true,
-    vibrate: [600, 200, 600, 200, 900, 200, 600, 200, 900],
+    vibrate: [700, 180, 700, 180, 1000, 220, 700, 180, 700, 180, 1000],
     timestamp: (data.timestamp ? data.timestamp * 1000 : Date.now()),
     data: {
       url: targetUrl,
       type: type,
-      slot: slotId
+      slot: slotId,
+      sentAt: Date.now()
     },
     actions: [
       {
@@ -135,7 +171,7 @@ self.addEventListener('push', (event) => {
     title: '🚨 ALARM: TDS Attendance Reminder',
     body: 'Please remember to clock in or out for today.',
     icon: '/asset/img/icon-192.png',
-    badge: '/asset/img/icon-192.png',
+    badge: '/asset/img/notif-badge-96.png',
     url: '/api/dashboard.php?alarm_action=clock_in'
   };
 
@@ -146,16 +182,20 @@ self.addEventListener('push', (event) => {
       data.body = event.data.text();
     }
   }
+  data.sentAt = Date.now();
 
   event.waitUntil(
     Promise.all([
       showAlarmNotification(data),
-      // Also wake up any open tabs so the loud in-app alarm rings immediately
+      // Only trigger loud in-app Web Audio modal on currently VISIBLE/FOCUSED tabs so background tabs don't queue frozen audio
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
         clientList.forEach((client) => {
-          try {
-            client.postMessage({ type: 'ATTENDANCE_ALARM_PUSH', payload: data });
-          } catch (_) {}
+          const isVisible = client.visibilityState === 'visible' || client.focused === true;
+          if (isVisible) {
+            try {
+              client.postMessage({ type: 'ATTENDANCE_ALARM_PUSH', payload: data });
+            } catch (_) {}
+          }
         });
       })
     ])
@@ -171,11 +211,20 @@ self.addEventListener('notificationclick', (event) => {
 
   if (event.action === 'snooze') {
     event.waitUntil(
-      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-        clientList.forEach((c) => {
-          try { c.postMessage({ type: 'ATTENDANCE_ALARM_SNOOZE', alarmType: type, minutes: 10 }); } catch (_) {}
-        });
-      })
+      Promise.all([
+        // Persist snooze on the server so a real background push fires ~10 mins later even if the app is CLOSED
+        fetch('/api/push_subscribe.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ action: 'snooze', type: type, minutes: 10 })
+        }).catch(() => {}),
+        self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+          clientList.forEach((c) => {
+            try { c.postMessage({ type: 'ATTENDANCE_ALARM_SNOOZE', alarmType: type, minutes: 10 }); } catch (_) {}
+          });
+        })
+      ])
     );
     return;
   }
@@ -196,6 +245,16 @@ self.addEventListener('notificationclick', (event) => {
       }
     })
   );
+});
+
+// ── Messages from Dashboard/App (clear stale alarms on clock-in/out or activate update) ──
+self.addEventListener('message', (event) => {
+  const msg = event.data || {};
+  if (msg.type === 'CLEAR_ATTENDANCE_ALARMS') {
+    event.waitUntil(clearExistingAlarmNotifications(msg.alarmType || null));
+  } else if (msg.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 // ── Automatic Background Re-Subscription when FCM/Apple rotates push tokens ──
@@ -257,6 +316,13 @@ self.addEventListener('periodicsync', (event) => {
         const firstInMin = firstIn[0] * 60 + firstIn[1];
         const firstOut = (sched.clock_out_times && sched.clock_out_times[0]) ? sched.clock_out_times[0].split(':').map(Number) : [17, 5];
         const firstOutMin = firstOut[0] * 60 + firstOut[1];
+
+        if (info.clocked_out) {
+          return clearExistingAlarmNotifications();
+        }
+        if (info.clocked_in) {
+          clearExistingAlarmNotifications('clock_in');
+        }
 
         if (!info.clocked_in && nowMin >= firstInMin && nowMin <= 690) {
           return showAlarmNotification({

@@ -198,21 +198,75 @@ if ($action === 'unsubscribe') {
     exit;
 }
 
-// ── SEND IMMEDIATE TEST ALARM PUSH TO CURRENT USER ─────────────────────
+// ── SERVER-SIDE BACKGROUND SNOOZE (works even when app is closed) ──────
+if ($action === 'snooze') {
+    $type    = ($data['type'] ?? 'clock_in') === 'clock_out' ? 'clock_out' : 'clock_in';
+    $minutes = max(1, min(60, (int)($data['minutes'] ?? 10)));
+    $wakeAt  = date('Y-m-d H:i:s', time() + ($minutes * 60));
+
+    $conn->query("CREATE TABLE IF NOT EXISTS `reminder_snoozes` (
+        `id` INT AUTO_INCREMENT PRIMARY KEY,
+        `staff_id` VARCHAR(50) NOT NULL,
+        `alarm_type` VARCHAR(20) NOT NULL DEFAULT 'clock_in',
+        `wake_at` DATETIME NOT NULL,
+        `sent` TINYINT(1) NOT NULL DEFAULT 0,
+        `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX `idx_snooze_due` (`sent`, `wake_at`),
+        INDEX `idx_snooze_staff` (`staff_id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    // Replace any pending snooze of the same type for this staff member
+    $del = $conn->prepare("DELETE FROM `reminder_snoozes` WHERE staff_id = ? AND alarm_type = ? AND sent = 0");
+    if ($del) {
+        $del->bind_param("ss", $user_id, $type);
+        $del->execute();
+        $del->close();
+    }
+    $ins = $conn->prepare("INSERT INTO `reminder_snoozes` (staff_id, alarm_type, wake_at, sent) VALUES (?, ?, ?, 0)");
+    if ($ins) {
+        $ins->bind_param("sss", $user_id, $type, $wakeAt);
+        $ins->execute();
+        $ins->close();
+    }
+
+    echo json_encode([
+        'status'  => 'success',
+        'message' => "⏰ Alarm snoozed for {$minutes} minutes.",
+        'wake_at' => $wakeAt,
+    ]);
+    exit;
+}
+
+// ── SEND IMMEDIATE OR BACKGROUND-DELAYED TEST ALARM PUSH ───────────────
 if ($action === 'test_self') {
-    $type = ($data['type'] ?? 'clock_in') === 'clock_out' ? 'clock_out' : 'clock_in';
+    $type  = ($data['type'] ?? 'clock_in') === 'clock_out' ? 'clock_out' : 'clock_in';
+    $delay = max(0, min(7, (int)($data['delay'] ?? 0)));
+
+    // Release PHP session lock before waiting so background test doesn't block navigation
+    if ($delay > 0) {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            @session_write_close();
+        }
+        sleep($delay);
+    }
+
+    $bannerImage = $type === 'clock_out'
+        ? '/asset/img/alarm-banner-out.png'
+        : '/asset/img/alarm-banner-in.png';
+
     $payload = [
         'type'      => $type,
-        'slot'      => 'test_alarm',
+        'slot'      => 'test_' . time(),
         'alarm'     => true,
         'title'     => $type === 'clock_out'
             ? '🚨 ALARM: You Have Not Clocked Out Today!'
             : '🚨 ALARM: You Have Not Clocked In Today!',
         'body'      => $type === 'clock_out'
-            ? 'Test Alert (' . date('h:i A') . '): Your shift has ended — tap now to clock out before 7:00 PM.'
-            : 'Test Alert (' . date('h:i A') . '): You have not clocked in yet today. Tap now to verify your attendance!',
+            ? ($delay > 0 ? 'Background Pop-Up Test (' : 'Test Alert (') . date('h:i A') . '): Shift ended — tap now to clock out before 7:00 PM.'
+            : ($delay > 0 ? 'Background Pop-Up Test (' : 'Test Alert (') . date('h:i A') . '): You have not clocked in yet today. Tap now to verify!',
         'icon'      => '/asset/img/icon-192.png',
-        'badge'     => '/asset/img/icon-192.png',
+        'badge'     => '/asset/img/notif-badge-96.png',
+        'image'     => $bannerImage,
         'url'       => '/api/dashboard.php?alarm_action=' . $type,
         'timestamp' => time(),
     ];
@@ -220,7 +274,6 @@ if ($action === 'test_self') {
     $res = TDSWebPush::sendToStaff($conn, $user_id, $payload, [
         'urgency' => 'high',
         'ttl'     => 300,
-        'topic'   => 'tds-alarm-' . $type,
     ]);
 
     if ($res['devices'] === 0) {

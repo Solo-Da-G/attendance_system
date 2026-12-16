@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.tdshitech.attendance",
+      "sha256_cert_fingerprints": [
+        "CE:EE:76:CD:B4:BF:CC:71:5D:E0:D0:26:CA:AE:31:37:79:D7:98:58:64:38:B9:0C:57:FF:B3:CE:1D:64:4A:9E"
+      ]
+    }
+  }
+]
