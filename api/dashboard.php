@@ -2646,7 +2646,9 @@ if ($staff_id) {
         // become ready immediately once models load — refresh profile photo silently in background!
         if (sid && typeof ClockFace.loadCachedDescriptorForStaff === 'function' && ClockFace.loadCachedDescriptorForStaff(sid)) {
             await modelsPromise;
-            await ClockFace.startLiveDetection(video, cameraContainer, onLiveFaceState);
+            if (typeof currentClockMode === 'undefined' || currentClockMode === 'face') {
+                await ClockFace.startLiveDetection(video, cameraContainer, onLiveFaceState);
+            }
             statusEl.innerHTML = '✅ Face recognition ready. Look squarely at the camera.';
 
             // Silent background sync in case Admin updated this staff's profile photo
@@ -2673,7 +2675,9 @@ if ($staff_id) {
 
         statusEl.innerHTML = '🔄 Preparing your face profile…';
         await ClockFace.loadProfilePhoto(profileData.photo, sid);
-        await ClockFace.startLiveDetection(video, cameraContainer, onLiveFaceState);
+        if (typeof currentClockMode === 'undefined' || currentClockMode === 'face') {
+            await ClockFace.startLiveDetection(video, cameraContainer, onLiveFaceState);
+        }
 
         statusEl.innerHTML = '✅ Face recognition ready. Look squarely at the camera.';
         return true;
@@ -2717,6 +2721,10 @@ if ($staff_id) {
     }
 
     async function processClocking(action) {
+        if (typeof CLOCKING_PAUSED !== 'undefined' && CLOCKING_PAUSED) {
+            showApiError('Attendance clocking is currently paused (Company Holiday or Staff On Leave).');
+            return;
+        }
         if (window.TDSAudio) {
             try { TDSAudio.unlock(); } catch(_) {}
         }
@@ -3262,6 +3270,15 @@ if ($staff_id) {
 
         if (!video) return;
 
+        // If clocking is paused (Holiday Mode or Staff On Leave), skip camera & face AI to save battery/RAM
+        if (typeof CLOCKING_PAUSED !== 'undefined' && CLOCKING_PAUSED) {
+            if (faceStatus) faceStatus.innerHTML = '⏸️ Camera & clocking paused during Holiday / Leave.';
+            return;
+        }
+
+        // Start location detection IMMEDIATELY in parallel with camera startup (saves ~1 second!)
+        warmupLocation();
+
         try {
             if (faceStatus) faceStatus.innerHTML = '🔄 Starting camera...';
 
@@ -3276,7 +3293,6 @@ if ($staff_id) {
             video.srcObject = stream;
             await video.play();
 
-            warmupLocation();
             const success = await prepareFaceRecognition();
             if (success && clockBtn && !clockBtn.hasAttribute('data-prevent-enable')) {
                 clockBtn.disabled = false;
@@ -3555,7 +3571,7 @@ const IS_GENERAL_WFH_TODAY = <?php echo $is_general_wfh_today ? 'true' : 'false'
 const IS_BRANCH_WFH_ELIGIBLE = <?php echo $branch_wfh_eligible ? 'true' : 'false'; ?>;
 const STAFF_BRANCH = <?php echo json_encode($staff_branch_name); ?>;
 const ACTIVE_WFH_DAYS_STR = <?php echo json_encode(!empty($active_wfh_days) ? implode(', ', array_map('ucfirst', $active_wfh_days)) : 'Tuesday & Thursday'); ?>;
-const IS_ALREADY_IN = <?php echo $currently_in ? 'true' : 'false'; ?>;
+const IS_ALREADY_IN = <?php echo !empty($currently_in) ? 'true' : 'false'; ?>;
 const STAFF_ID = '<?php echo htmlspecialchars($staff_id ?? ''); ?>';
 let currentClockMode = 'face';
 let currentSelectedWorkMode = '<?php echo $is_wfh_day_today ? "wfh" : "office"; ?>';
@@ -4123,6 +4139,10 @@ async function startNfcReader() {
 }
 
 async function submitCardClock() {
+    if (typeof CLOCKING_PAUSED !== 'undefined' && CLOCKING_PAUSED) {
+        showTopNotification('Attendance clocking is currently paused (Company Holiday or Staff On Leave).', false);
+        return;
+    }
     const input = document.getElementById('cardUidInput');
     const submitBtn = document.getElementById('cardClockSubmitBtn');
     const pad = document.getElementById('cardTapPad');

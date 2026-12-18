@@ -23,8 +23,15 @@ $current_time = date("Y-m-d H:i:s");
 $today = date("Y-m-d");
 $current_hour = (int)date('G');
 
-// Validate staff exists
-$stmt = $conn->prepare("SELECT id FROM staff WHERE staff_id = ?");
+// Enforce Company Holiday Mode & Staff On-Leave
+if (is_company_holiday_active($conn)) {
+    $holName = get_company_holiday_name($conn);
+    echo json_encode(["status" => "error", "message" => "🎄 Company Holiday Mode is active ({$holName}). Clock-in and clock-out are paused."]);
+    exit;
+}
+
+// Validate staff exists (and not soft-deleted)
+$stmt = $conn->prepare("SELECT id FROM staff WHERE staff_id = ? AND deleted_at IS NULL LIMIT 1");
 $stmt->bind_param("s", $staff_id);
 $stmt->execute();
 $staff = $stmt->get_result();
@@ -34,6 +41,12 @@ if ($staff->num_rows == 0) {
     exit;
 }
 $stmt->close();
+
+$leaveStatus = get_staff_leave_status($conn, $staff_id);
+if (!empty($leaveStatus['disabled'])) {
+    echo json_encode(["status" => "error", "message" => "🏖️ Clocking is currently disabled ({$leaveStatus['reason']}). Please contact HR/Admin."]);
+    exit;
+}
 
 // ---------------------------------------------------------------
 // Auto-close missed clock-outs (previous day) at 12:00am

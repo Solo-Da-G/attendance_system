@@ -15,7 +15,7 @@ if (!isset($_SESSION['role']) || !in_array($_SESSION['role'], ['admin', 'super_a
 // Instant AJAX handler for Company Holiday Mode Toggle (Pause Clocking & Alarms)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['ajax_action'] ?? '') === 'save_holiday_mode') {
     header('Content-Type: application/json; charset=utf-8');
-    $holidayOn   = !empty($_POST['company_holiday_mode']) ? '1' : '0';
+    $holidayOn   = (($_POST['company_holiday_mode'] ?? '0') === '1') ? '1' : '0';
     $holidayName = trim((string)($_POST['company_holiday_name'] ?? ''));
     if ($holidayName === '') $holidayName = 'Company Public Holiday';
     $holidayName = mb_substr($holidayName, 0, 120, 'UTF-8');

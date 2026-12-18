@@ -294,15 +294,20 @@ function getAttendanceLogRecords($conn, $month = '', $from = '', $to = '', $bran
 // HELPER: Fetch detailed employee master directory
 // -------------------------------------------------------------
 function getEmployeeRecords($conn) {
-    $hasDeletedAt = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'deleted_at') : true;
-    $hasClockLat  = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'clock_lat') : true;
-    $hasFpData    = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'fingerprint_data') : true;
-    $hasPhoto     = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'photo') : true;
+    $hasDeletedAt  = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'deleted_at') : true;
+    $hasClockLat   = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'clock_lat') : true;
+    $hasFpData     = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'fingerprint_data') : true;
+    $hasPhoto      = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'photo') : true;
+    $hasLeaveCol   = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'clocking_disabled') : false;
+    $hasLeaveRsn   = function_exists('db_has_column') ? db_has_column($conn, 'staff', 'leave_reason') : false;
 
     $photoSelect = $hasPhoto ? "(s.photo IS NOT NULL AND s.photo != '') AS has_photo" : "0 AS has_photo";
     $fpSelect    = $hasFpData ? "(s.fingerprint_data IS NOT NULL AND s.fingerprint_data != '') AS has_fp" : "0 AS has_fp";
     $geoSelect   = $hasClockLat ? "s.clock_lat, s.clock_lng, s.clock_radius" : "NULL AS clock_lat, NULL AS clock_lng, 300 AS clock_radius";
     $delSelect   = $hasDeletedAt ? "s.deleted_at" : "NULL AS deleted_at";
+    $leaveSelect = ($hasLeaveCol && $hasLeaveRsn)
+        ? "COALESCE(s.clocking_disabled, 0) AS clocking_disabled, s.leave_reason"
+        : "0 AS clocking_disabled, NULL AS leave_reason";
 
     $sql = "SELECT s.id, s.staff_id, s.full_name, s.job_title, s.department, s.branch, s.email, s.phone, 
                    s.fingerprint_id, s.created_at,
@@ -310,6 +315,7 @@ function getEmployeeRecords($conn) {
                    {$fpSelect},
                    {$geoSelect},
                    {$delSelect},
+                   {$leaveSelect},
                    (SELECT COUNT(*) FROM attendance a WHERE a.staff_id = s.staff_id) AS total_attendance,
                    (SELECT COALESCE(SUM(a.total_hours), 0) FROM attendance a WHERE a.staff_id = s.staff_id) AS total_hours,
                    (SELECT MAX(a.clock_in) FROM attendance a WHERE a.staff_id = s.staff_id) AS last_clock_in,
@@ -341,6 +347,10 @@ function getEmployeeRecords($conn) {
             $lastOut = !empty($row['last_clock_out']) ? date('M d, Y h:i A', strtotime($row['last_clock_out'])) : 'Never';
             $regDate = !empty($row['created_at']) ? date('M d, Y h:i A', strtotime($row['created_at'])) : '—';
 
+            $clockStatusLabel = !empty($row['clocking_disabled'])
+                ? ('On Leave (' . (trim((string)($row['leave_reason'] ?? '')) ?: 'Disabled') . ')')
+                : 'Active';
+
             $records[] = [
                 'Staff ID'               => $row['staff_id'],
                 'Full Name'              => $row['full_name'],
@@ -350,6 +360,7 @@ function getEmployeeRecords($conn) {
                 'Department'             => $row['department'] ?: '—',
                 'Branch'                 => $row['branch'] ?: '—',
                 'Employment Status'      => $status,
+                'Clocking Status'        => $clockStatusLabel,
                 'Biometric Device ID'    => $row['fingerprint_id'] ?: 'None',
                 'Biometrics Enrolled'    => $bioEnrolled,
                 'Profile Photo Enrolled' => $photoEnrolled,

@@ -216,12 +216,18 @@ if (!function_exists('db_has_table')) {
 
 // Auto-heal schema ONCE per container/day (never waste 7+ TiDB roundtrips on hot clocking/GPS endpoints!)
 if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
-    $__script = basename($_SERVER['PHP_SELF'] ?? '');
+    $__uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?: '';
+    $__uriBase = strtolower(basename($__uriPath));
+    if ($__uriBase !== '' && !str_ends_with($__uriBase, '.php')) {
+        $__uriBase .= '.php';
+    }
+    $__script = strtolower(basename($_SERVER['PHP_SELF'] ?? ''));
     $__hotFastEndpoints = ['biometric_clock.php', 'web_clock.php', 'card_clock.php', 'check_location.php', 'biometric_options.php', 'biometric_status.php', 'staff_profile.php', 'mobile_alarm_api.php', 'push_subscribe.php'];
+    $__isHotEndpoint = in_array($__script, $__hotFastEndpoints, true) || in_array($__uriBase, $__hotFastEndpoints, true);
     $__schemaFlag = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'tds_schema_ok_v3.flag';
     $__alreadyChecked = is_file($__schemaFlag) && (time() - (int)@filemtime($__schemaFlag)) < 86400;
 
-    if (!$__alreadyChecked && !in_array($__script, $__hotFastEndpoints, true)) {
+    if (!$__alreadyChecked && !$__isHotEndpoint) {
         try {
             if (db_has_table($conn, 'staff')) {
                 if (!db_has_column($conn, 'staff', 'must_change_password')) {

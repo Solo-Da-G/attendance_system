@@ -773,8 +773,9 @@ $total_employees = $result ? $result->num_rows : 0;
                 const cell = document.getElementById('empStatusCell_' + empId);
                 if (data.disabled === 1) {
                     if (row) { row.setAttribute('data-leave', 'on_leave'); row.style.background = '#fffbeb'; }
-                    const shortR = (data.reason || 'On Leave').slice(0, 22);
-                    if (cell) cell.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 9px;border-radius:99px;font-size:11.5px;font-weight:800;">🏖️ ${shortR}</span>`;
+                    const rawR = (data.reason || 'On Leave').slice(0, 22);
+                    const safeR = rawR.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+                    if (cell) cell.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 9px;border-radius:99px;font-size:11.5px;font-weight:800;">🏖️ ${safeR}</span>`;
                     if (btn) {
                         btn.style.background = '#059669';
                         btn.textContent = '✅ Reactivate';
