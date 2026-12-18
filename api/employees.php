@@ -137,10 +137,15 @@ if ($br_res) {
     }
 }
 
+// Ensure on-leave / clocking-disabled columns exist
+ensure_staff_leave_columns($conn);
+
 // Get all employees (project lightweight columns; photo streamed on-demand via photo.php)
 $result = $conn->query("
     SELECT 
         id, staff_id, full_name, job_title, department, branch, email, phone, card_uid,
+        COALESCE(clocking_disabled, 0) AS clocking_disabled,
+        leave_reason,
         (CASE WHEN photo IS NOT NULL AND LENGTH(photo) > 100 THEN 1 ELSE 0 END) AS has_photo,
         COALESCE(CRC32(photo), 0) AS photo_v
     FROM staff 
@@ -345,12 +350,19 @@ $total_employees = $result ? $result->num_rows : 0;
             <span class="search-icon">🔍</span>
             <input type="text" id="employeeSearch" class="search-input" placeholder="Search by name, staff ID, branch, job title, email..." oninput="handleSearchFilter()">
         </div>
-        <div style="flex:1; min-width:180px;">
+        <div style="flex:1; min-width:170px;">
             <select id="branchFilter" class="filter-select" onchange="handleSearchFilter()" style="width:100%; height:48px; padding:10px 14px; border-radius:14px; border:1px solid #cbd5e1; background:white; font-size:14px; font-weight:600; color:#334155; cursor:pointer;">
                 <option value="">🏢 All Branches</option>
                 <?php foreach ($branch_options as $bn): ?>
                 <option value="<?php echo htmlspecialchars($bn); ?>"><?php echo htmlspecialchars($bn); ?></option>
                 <?php endforeach; ?>
+            </select>
+        </div>
+        <div style="flex:0.8; min-width:160px;">
+            <select id="leaveStatusFilter" class="filter-select" onchange="handleSearchFilter()" style="width:100%; height:48px; padding:10px 14px; border-radius:14px; border:1px solid #cbd5e1; background:white; font-size:14px; font-weight:600; color:#334155; cursor:pointer;">
+                <option value="">👥 All Status</option>
+                <option value="active">✅ Active Staff</option>
+                <option value="on_leave">🏖️ On Leave / Disabled</option>
             </select>
         </div>
         <div style="display:flex; align-items:center; gap:8px;">
@@ -390,6 +402,7 @@ $total_employees = $result ? $result->num_rows : 0;
                     <th>Branch</th>
                     <th>Email</th>
                     <th>Phone</th>
+                    <th>Clocking Status</th>
                     <th>Actions</th>
                 </tr>
             </thead>
@@ -398,8 +411,10 @@ $total_employees = $result ? $result->num_rows : 0;
                     <?php while ($row = $result->fetch_assoc()): 
                         $hasPhoto = !empty($row['has_photo']);
                         $staffId  = htmlspecialchars($row['staff_id'] ?? '');
+                        $isOnLeave = !empty($row['clocking_disabled']);
+                        $leaveReason = trim((string)($row['leave_reason'] ?? '')) ?: 'On Leave';
                     ?>
-                        <tr class="employee-row" data-branch="<?php echo htmlspecialchars(strtolower($row['branch'] ?? '')); ?>">
+                        <tr class="employee-row" id="empRow_<?php echo (int)$row['id']; ?>" data-branch="<?php echo htmlspecialchars(strtolower($row['branch'] ?? '')); ?>" data-leave="<?php echo $isOnLeave ? 'on_leave' : 'active'; ?>" style="<?php echo $isOnLeave ? 'background:#fffbeb;' : ''; ?>">
                             <td data-label="Photo">
                                 <?php if ($hasPhoto): ?>
                                     <img src="photo.php?type=staff&id=<?php echo urlencode($row['staff_id']); ?>&v=<?php echo $row['photo_v']; ?>" class="staff-photo" alt="Photo" loading="lazy" onerror="this.onerror=null;this.parentElement.innerHTML='<div class=\'no-photo\'>📷</div>';">
@@ -419,7 +434,20 @@ $total_employees = $result ? $result->num_rows : 0;
                             <td data-label="Branch"><?php echo htmlspecialchars($row['branch'] ?? '—'); ?></td>
                             <td data-label="Email"><?php echo htmlspecialchars($row['email'] ?? '—'); ?></td>
                             <td data-label="Phone"><?php echo htmlspecialchars($row['phone'] ?? '—'); ?></td>
+                            <td data-label="Clocking Status" id="empStatusCell_<?php echo (int)$row['id']; ?>">
+                                <?php if ($isOnLeave): ?>
+                                    <span style="display:inline-flex; align-items:center; gap:4px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:4px 9px; border-radius:99px; font-size:11.5px; font-weight:800;" title="<?php echo htmlspecialchars($leaveReason); ?>">🏖️ <?php echo htmlspecialchars(mb_strimwidth($leaveReason, 0, 22, '…')); ?></span>
+                                <?php else: ?>
+                                    <span style="display:inline-flex; align-items:center; gap:4px; background:#dcfce7; color:#166534; border:1px solid #86efac; padding:4px 9px; border-radius:99px; font-size:11.5px; font-weight:800;">✓ Active</span>
+                                <?php endif; ?>
+                            </td>
                             <td data-label="Actions" style="white-space:nowrap;">
+                                <button type="button" id="leaveBtn_<?php echo (int)$row['id']; ?>" class="action-btn"
+                                    onclick="toggleEmployeeLeave(<?php echo (int)$row['id']; ?>, <?php echo htmlspecialchars(json_encode($row['full_name']), ENT_QUOTES); ?>, <?php echo $isOnLeave ? '0' : '1'; ?>)"
+                                    style="min-height:36px;padding:6px 11px;background:<?php echo $isOnLeave ? '#059669' : '#f59e0b'; ?>;color:#fff;"
+                                    title="<?php echo $isOnLeave ? 'Re-enable clocking for this employee' : 'Pause clocking & alarms while employee is on leave'; ?>">
+                                    <?php echo $isOnLeave ? '✅ Reactivate' : '🏖️ On Leave'; ?>
+                                </button>
                                 <a href="edit_employee.php?id=<?php echo $row['id']; ?>">
                                     <button class="action-btn edit-btn" style="min-height:36px;padding:6px 14px;">Edit</button>
                                 </a>
@@ -431,7 +459,7 @@ $total_employees = $result ? $result->num_rows : 0;
                     <?php endwhile; ?>
                 <?php endif; ?>
                 <tr id="noResultsRow" style="<?php echo ($total_employees > 0) ? 'display:none;' : ''; ?>">
-                    <td colspan="9" style="text-align:center; padding:40px; color:#64748b;">
+                    <td colspan="10" style="text-align:center; padding:40px; color:#64748b;">
                         <?php echo ($total_employees > 0) ? 'No employees match your search.' : 'No employees found. Click "Add New Employee" to get started.'; ?>
                     </td>
                 </tr>
@@ -701,15 +729,77 @@ $total_employees = $result ? $result->num_rows : 0;
     function getFilteredRows() {
         const searchVal = (document.getElementById('employeeSearch').value || '').trim().toLowerCase();
         const branchVal = (document.getElementById('branchFilter').value || '').trim().toLowerCase();
+        const leaveEl   = document.getElementById('leaveStatusFilter');
+        const leaveVal  = leaveEl ? (leaveEl.value || '').trim().toLowerCase() : '';
         const rows = Array.from(document.querySelectorAll('#employeesTable tbody tr.employee-row'));
 
         return rows.filter(row => {
             const text = row.textContent.toLowerCase();
             const branch = (row.getAttribute('data-branch') || '').toLowerCase();
+            const leaveState = (row.getAttribute('data-leave') || 'active').toLowerCase();
             const matchSearch = !searchVal || text.indexOf(searchVal) > -1;
             const matchBranch = !branchVal || branch === branchVal;
-            return matchSearch && matchBranch;
+            const matchLeave  = !leaveVal || leaveState === leaveVal;
+            return matchSearch && matchBranch && matchLeave;
         });
+    }
+
+    async function toggleEmployeeLeave(empId, empName, setDisabled) {
+        let reason = '';
+        if (setDisabled === 1) {
+            const input = prompt(
+                `Set "${empName}" On Leave / Disable Clocking?\n\nOptional reason (e.g. Annual Leave, Sick Leave, Maternity Leave):`,
+                'Annual Leave'
+            );
+            if (input === null) return;
+            reason = input.trim() || 'On Leave';
+        } else {
+            if (!confirm(`Reactivate clocking & attendance reminders for "${empName}"?`)) return;
+        }
+
+        const btn = document.getElementById('leaveBtn_' + empId);
+        if (btn) { btn.disabled = true; btn.textContent = '⏳…'; }
+
+        try {
+            const res = await fetch('toggle_staff_leave.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ id: empId, disabled: setDisabled, reason: reason })
+            });
+            const data = await res.json();
+            if (data.status === 'success') {
+                const row = document.getElementById('empRow_' + empId);
+                const cell = document.getElementById('empStatusCell_' + empId);
+                if (data.disabled === 1) {
+                    if (row) { row.setAttribute('data-leave', 'on_leave'); row.style.background = '#fffbeb'; }
+                    const shortR = (data.reason || 'On Leave').slice(0, 22);
+                    if (cell) cell.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;padding:4px 9px;border-radius:99px;font-size:11.5px;font-weight:800;">🏖️ ${shortR}</span>`;
+                    if (btn) {
+                        btn.style.background = '#059669';
+                        btn.textContent = '✅ Reactivate';
+                        btn.onclick = () => toggleEmployeeLeave(empId, empName, 0);
+                    }
+                } else {
+                    if (row) { row.setAttribute('data-leave', 'active'); row.style.background = ''; }
+                    if (cell) cell.innerHTML = '<span style="display:inline-flex;align-items:center;gap:4px;background:#dcfce7;color:#166534;border:1px solid #86efac;padding:4px 9px;border-radius:99px;font-size:11.5px;font-weight:800;">✓ Active</span>';
+                    if (btn) {
+                        btn.style.background = '#f59e0b';
+                        btn.textContent = '🏖️ On Leave';
+                        btn.onclick = () => toggleEmployeeLeave(empId, empName, 1);
+                    }
+                }
+                alert(data.message);
+            } else {
+                alert('❌ ' + (data.message || 'Could not update employee status.'));
+                if (btn) btn.textContent = setDisabled === 1 ? '🏖️ On Leave' : '✅ Reactivate';
+            }
+        } catch (e) {
+            alert('❌ Network error updating employee leave status.');
+            if (btn) btn.textContent = setDisabled === 1 ? '🏖️ On Leave' : '✅ Reactivate';
+        } finally {
+            if (btn) btn.disabled = false;
+        }
     }
 
     function buildPaginationButtons(containerId, totalPages) {

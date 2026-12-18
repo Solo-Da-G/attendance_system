@@ -725,8 +725,12 @@ $user_role_label = $is_admin ? 'Administrator' : 'Staff Employee';
         // Unsubscribe THIS device cleanly when the user manually logs out
         document.addEventListener('click', (e) => {
             const link = e.target && e.target.closest ? e.target.closest('a[href*="logout.php"]') : null;
-            if (!link || !('PushManager' in window)) return;
-            try { sessionStorage.removeItem('tds_push_last_sync'); } catch (_) {}
+            if (!link) return;
+            try {
+                sessionStorage.removeItem('tds_push_last_sync');
+                localStorage.removeItem('tds_native_apk_paired');
+            } catch (_) {}
+            if (!('PushManager' in window)) return;
             navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => {
                 if (sub && sub.endpoint) {
                     fetch('/api/push_subscribe.php', {

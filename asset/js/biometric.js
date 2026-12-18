@@ -33,10 +33,44 @@ const TDSBiometric = (function () {
     let _supportedCache = null;
     let _supportPromise = null;
 
-    // GPS Cache (0ms coordinate acquisition if fresh within 2 mins)
+    // Shared fast GPS cache (0ms if already acquired by TDSLocation or previous fix within 3 mins)
     let _lastCoords = null;
     let _coordsTime = 0;
-    const GPS_CACHE_TTL = 120000;
+    const GPS_CACHE_TTL = 180000;
+
+    function readSharedGps() {
+        if (window.TDSLocation && typeof window.TDSLocation.getCached === 'function') {
+            const c = window.TDSLocation.getCached(GPS_CACHE_TTL);
+            if (c && c.latitude && c.longitude) {
+                _lastCoords = { latitude: c.latitude, longitude: c.longitude };
+                _coordsTime = Date.now();
+                return _lastCoords;
+            }
+        }
+        if (_lastCoords && (Date.now() - _coordsTime < GPS_CACHE_TTL)) {
+            return _lastCoords;
+        }
+        try {
+            const raw = sessionStorage.getItem('tds_fast_gps');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.lat && parsed.lng && (Date.now() - (parsed.ts || 0)) < GPS_CACHE_TTL) {
+                    _lastCoords = { latitude: parsed.lat, longitude: parsed.lng };
+                    _coordsTime = parsed.ts;
+                    return _lastCoords;
+                }
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    function saveSharedGps(lat, lng, accuracy = 0) {
+        _lastCoords = { latitude: lat, longitude: lng };
+        _coordsTime = Date.now();
+        try {
+            sessionStorage.setItem('tds_fast_gps', JSON.stringify({ lat, lng, acc: accuracy, ts: _coordsTime }));
+        } catch (_) {}
+    }
 
     // Prefetched Challenge Options Cache for Authentication & Clocking
     let _prefetchedAuth = null;
@@ -72,28 +106,37 @@ const TDSBiometric = (function () {
         return _supportPromise;
     }
 
-    // Pre-warm GPS in background so it never stalls clocking
+    // Pre-warm GPS in background using instant Wi-Fi/Cell fix (~200ms) + shared TDSLocation
     function warmupGps() {
         if (!navigator.geolocation) return;
+        if (window.TDSLocation && typeof window.TDSLocation.warmup === 'function') {
+            window.TDSLocation.warmup();
+            return;
+        }
         navigator.geolocation.getCurrentPosition(
-            (pos) => {
-                _lastCoords = {
-                    latitude: pos.coords.latitude,
-                    longitude: pos.coords.longitude
-                };
-                _coordsTime = Date.now();
-            },
+            (pos) => saveSharedGps(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy),
             () => {},
-            { enableHighAccuracy: true, timeout: 5000, maximumAge: 60000 }
+            { enableHighAccuracy: false, timeout: 2500, maximumAge: 180000 }
         );
     }
 
-    // Fast-path coordinate resolution
+    // Ultra-fast coordinate resolution (0ms if cached, max 1.8s fallback — NEVER stalls fingerprint!)
     function getCoordinates() {
-        // If fresh coordinates are in RAM, resolve instantly (0ms)
-        if (_lastCoords && (Date.now() - _coordsTime < GPS_CACHE_TTL)) {
-            setTimeout(warmupGps, 100);
-            return Promise.resolve(_lastCoords);
+        const cached = readSharedGps();
+        if (cached) {
+            return Promise.resolve(cached);
+        }
+
+        if (window.TDSLocation && typeof window.TDSLocation.getFastPosition === 'function') {
+            return window.TDSLocation.getFastPosition(1800)
+                .then((pos) => {
+                    if (pos && pos.coords) {
+                        saveSharedGps(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
+                        return { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+                    }
+                    return _lastCoords || { latitude: null, longitude: null };
+                })
+                .catch(() => _lastCoords || { latitude: null, longitude: null });
         }
 
         return new Promise((resolve) => {
@@ -101,19 +144,21 @@ const TDSBiometric = (function () {
                 resolve(_lastCoords || { latitude: null, longitude: null });
                 return;
             }
+            let settled = false;
+            const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+            const hardCap = setTimeout(() => done(_lastCoords || { latitude: null, longitude: null }), 1800);
+
             navigator.geolocation.getCurrentPosition(
                 (pos) => {
-                    _lastCoords = {
-                        latitude: pos.coords.latitude,
-                        longitude: pos.coords.longitude
-                    };
-                    _coordsTime = Date.now();
-                    resolve(_lastCoords);
+                    clearTimeout(hardCap);
+                    saveSharedGps(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
+                    done({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
                 },
                 () => {
-                    resolve(_lastCoords || { latitude: null, longitude: null });
+                    clearTimeout(hardCap);
+                    done(_lastCoords || { latitude: null, longitude: null });
                 },
-                { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
+                { enableHighAccuracy: false, timeout: 1700, maximumAge: 180000 }
             );
         });
     }
@@ -483,13 +528,13 @@ const TDSBiometric = (function () {
             isSupported();
             if (isLoginPage) return;
             warmupGps();
-            // Skip auth_options prefetch if device credential is already cached locally (zero-network instant path)
+            // Skip BOTH auth_options & register_options prefetch if device credential is already cached locally (zero wasted network calls!)
             let hasLocalCred = false;
             try { hasLocalCred = Boolean(localStorage.getItem('tds_bio_cred_id')); } catch (_) {}
             if (!hasLocalCred) {
                 prefetchAuth();
+                prefetchRegister();
             }
-            prefetchRegister();
         };
 
         setTimeout(warmUpAll, 80);

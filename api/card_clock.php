@@ -31,6 +31,16 @@ $current_time = date("Y-m-d H:i:s");
 $today        = date("Y-m-d");
 $current_hour = (int)date('G');
 
+// 0. Enforce Company Holiday Mode
+if (is_company_holiday_active($conn)) {
+    $holName = get_company_holiday_name($conn);
+    echo json_encode([
+        "status"  => "error",
+        "message" => "🎄 Company Holiday Mode is active ({$holName}). Clock-in and clock-out are paused."
+    ]);
+    exit;
+}
+
 // 1. Cutoff check after 7:00 PM
 if ($current_hour >= 19) {
     echo json_encode([
@@ -81,6 +91,16 @@ if (!$staff) {
 $staff_id   = $staff['staff_id'];
 $full_name  = $staff['full_name'];
 $branch_name = $staff['branch'] ?? '';
+
+// 2b. Enforce Staff On-Leave / Clocking Disabled
+$leaveStatus = get_staff_leave_status($conn, (string)$staff_id);
+if (!empty($leaveStatus['disabled'])) {
+    echo json_encode([
+        "status"  => "error",
+        "message" => "🏖️ Clocking is currently disabled for {$full_name} ({$leaveStatus['reason']}). Please contact HR/Admin."
+    ]);
+    exit;
+}
 
 // 3. Universal GPS Branch Auto-Detection & Geofence Enforcement
 $geo = auto_detect_gps_branch($conn, $lat, $lng, $staff_id);

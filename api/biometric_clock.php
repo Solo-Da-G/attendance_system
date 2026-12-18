@@ -31,6 +31,19 @@ $current_time = date("Y-m-d H:i:s");
 $today        = date("Y-m-d");
 $current_hour = (int)date('G');
 
+// 0. Enforce Company Holiday Mode & Staff On-Leave before anything else (fast exit!)
+if (is_company_holiday_active($conn)) {
+    $holName = get_company_holiday_name($conn);
+    echo json_encode(["status" => "error", "message" => "🎄 Company Holiday Mode is active ({$holName}). Clock-in and clock-out are paused."]);
+    exit;
+}
+
+$leaveStatus = get_staff_leave_status($conn, (string)$staff_id);
+if (!empty($leaveStatus['disabled'])) {
+    echo json_encode(["status" => "error", "message" => "🏖️ Your attendance clocking is currently disabled ({$leaveStatus['reason']}). Please contact HR/Admin when you resume."]);
+    exit;
+}
+
 // 1. Verify credential + staff profile + branch geofence settings in ONE single fast query
 $stmt = $conn->prepare("
     SELECT 

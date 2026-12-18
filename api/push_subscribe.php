@@ -103,10 +103,13 @@ $user_id = $_SESSION['staff_id'] ?? ('admin_' . ($_SESSION['admin_id'] ?? '1'));
 
 // ── CHECK LIVE CLOCK STATUS (Used by Service Worker & Dashboard) ───────
 if ($action === 'check_status') {
-    $isStaff    = !empty($_SESSION['staff_id']);
-    $clockedIn  = false;
-    $clockedOut = false;
-    $clockInStr = null;
+    $isStaff      = !empty($_SESSION['staff_id']);
+    $clockedIn    = false;
+    $clockedOut   = false;
+    $clockInStr   = null;
+    $holidayMode  = is_company_holiday_active($conn);
+    $holidayName  = get_company_holiday_name($conn);
+    $leaveStatus  = $isStaff ? get_staff_leave_status($conn, (string)$_SESSION['staff_id']) : ['disabled' => false, 'reason' => ''];
 
     if ($isStaff) {
         $today = date('Y-m-d');
@@ -124,13 +127,22 @@ if ($action === 'check_status') {
         }
     }
 
+    $sched = tds_get_reminder_schedule($conn);
+    if ($holidayMode || !empty($leaveStatus['disabled'])) {
+        $sched['enabled'] = false;
+    }
+
     echo json_encode([
         'status'        => 'success',
         'is_staff'      => $isStaff,
         'clocked_in'    => $clockedIn,
         'clocked_out'   => $clockedOut,
         'clock_in_time' => $clockInStr,
-        'schedule'      => tds_get_reminder_schedule($conn),
+        'holiday_mode'  => $holidayMode,
+        'holiday_name'  => $holidayName,
+        'on_leave'      => !empty($leaveStatus['disabled']),
+        'leave_reason'  => $leaveStatus['reason'] ?? '',
+        'schedule'      => $sched,
     ]);
     exit;
 }

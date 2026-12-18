@@ -65,6 +65,13 @@ $nowMinutes   = ((int)date('H')) * 60 + (int)date('i');
 $reminderEnabled = get_system_setting($conn, 'reminder_enabled', '1') === '1';
 $weekdaysOnly    = get_system_setting($conn, 'reminder_weekdays_only', '1') === '1';
 $emailFallback   = get_system_setting($conn, 'reminder_email_fallback', '0') === '1';
+$isHolidayMode   = is_company_holiday_active($conn);
+
+if (!$force && $isHolidayMode) {
+    $holName = get_company_holiday_name($conn);
+    echo json_encode(['status' => 'skipped', 'message' => "Company Holiday Mode is active ({$holName}). All attendance alarms are paused."]);
+    exit;
+}
 
 if (!$force && !$reminderEnabled) {
     echo json_encode(['status' => 'skipped', 'message' => 'Attendance reminders are disabled in Admin Settings.']);
@@ -140,14 +147,18 @@ try {
             foreach ($snoozeRows as $sr) {
                 $sid = $sr['staff_id'];
                 $sType = ($sr['alarm_type'] === 'clock_out') ? 'clock_out' : 'clock_in';
+                // Skip snoozed alarm if staff is currently marked On Leave
+                $lv = get_staff_leave_status($conn, (string)$sid);
                 $stillPending = false;
-                $attChk = $conn->prepare("SELECT clock_in, clock_out FROM attendance WHERE staff_id = ? AND DATE(clock_in) = ? ORDER BY id DESC LIMIT 1");
-                if ($attChk) {
-                    $attChk->bind_param("ss", $sid, $today);
-                    $attChk->execute();
-                    $aRec = $attChk->get_result()->fetch_assoc();
-                    $attChk->close();
-                    $stillPending = ($sType === 'clock_in') ? empty($aRec) : (!empty($aRec) && empty($aRec['clock_out']));
+                if (empty($lv['disabled'])) {
+                    $attChk = $conn->prepare("SELECT clock_in, clock_out FROM attendance WHERE staff_id = ? AND DATE(clock_in) = ? ORDER BY id DESC LIMIT 1");
+                    if ($attChk) {
+                        $attChk->bind_param("ss", $sid, $today);
+                        $attChk->execute();
+                        $aRec = $attChk->get_result()->fetch_assoc();
+                        $attChk->close();
+                        $stillPending = ($sType === 'clock_in') ? empty($aRec) : (!empty($aRec) && empty($aRec['clock_out']));
+                    }
                 }
                 if ($stillPending) {
                     $sPayload = [
@@ -248,12 +259,15 @@ function sendReminderEmail(string $toEmail, string $fullName, string $type, stri
     return ($code >= 200 && $code < 300);
 }
 
-// Fetch target staff list
+// Fetch target staff list (automatically excludes staff marked On Leave / clocking_disabled = 1)
+$hasLeaveCol = function_exists('db_has_column') && db_has_column($conn, 'staff', 'clocking_disabled');
+$leaveFilterSql = $hasLeaveCol ? " AND COALESCE(s.clocking_disabled, 0) = 0 " : "";
+
 $targets = [];
 if ($type === 'clock_in') {
     $sql = "SELECT s.id, s.staff_id, s.full_name, s.email, s.branch
             FROM staff s
-            WHERE s.deleted_at IS NULL
+            WHERE s.deleted_at IS NULL {$leaveFilterSql}
               AND s.staff_id NOT IN (
                   SELECT DISTINCT a.staff_id
                   FROM attendance a
@@ -273,7 +287,7 @@ if ($type === 'clock_in') {
     $sql = "SELECT DISTINCT s.id, s.staff_id, s.full_name, s.email, s.branch
             FROM staff s
             JOIN attendance a ON s.staff_id = a.staff_id
-            WHERE s.deleted_at IS NULL
+            WHERE s.deleted_at IS NULL {$leaveFilterSql}
               AND DATE(a.clock_in) = ?
               AND a.clock_out IS NULL";
     $st = $conn->prepare($sql);

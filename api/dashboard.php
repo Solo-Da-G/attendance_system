@@ -49,13 +49,19 @@ $clock_face_version = @filemtime(dirname(__DIR__) . "/asset/js/clock-face.js") ?
 $audio_version = @filemtime(dirname(__DIR__) . "/asset/js/attendance-audio.js") ?: time();
 $idle_logout_version = @filemtime(dirname(__DIR__) . "/asset/js/idle-logout.js") ?: time();
 
-// WFH Schedule & Remote Policy Check
+// WFH Schedule, Holiday Mode & Staff Leave Policy Check
 $active_wfh_days      = function_exists('get_wfh_days') ? get_wfh_days($conn) : [];
 $wfh_branches_list    = function_exists('get_wfh_branches') ? get_wfh_branches($conn) : ['all'];
 $wfh_task_required    = function_exists('get_system_setting') ? (get_system_setting($conn, 'wfh_task_required', '0') === '1') : false;
 $is_general_wfh_today = function_exists('is_wfh_day_today') ? is_wfh_day_today($conn) : false;
 $is_wfh_day_today     = $is_general_wfh_today;
 $branch_wfh_eligible  = true;
+$is_holiday_mode      = function_exists('is_company_holiday_active') ? is_company_holiday_active($conn) : false;
+$holiday_mode_name    = function_exists('get_company_holiday_name') ? get_company_holiday_name($conn) : 'Company Public Holiday';
+$staff_leave_info     = ($staff_id && function_exists('get_staff_leave_status')) ? get_staff_leave_status($conn, (string)$staff_id) : ['disabled' => false, 'reason' => ''];
+$is_staff_on_leave    = !empty($staff_leave_info['disabled']);
+$staff_leave_reason   = $staff_leave_info['reason'] ?? 'On Leave';
+$clocking_paused      = ($is_holiday_mode || $is_staff_on_leave);
 
 // Determine greeting based on hour of the day
 $current_hour = (int)date('H');
@@ -1349,7 +1355,7 @@ if ($staff_id) {
         ?>
 
         <!-- High-Visibility 1-Line Comment / Work Summary Box (Shown on BOTH Office & WFH Days) -->
-        <div id="wfhTaskWrap" class="wfh-task-box" style="display: <?php echo (!$attendance_done && !$past_7pm) ? 'block' : 'none'; ?>;">
+        <div id="wfhTaskWrap" class="wfh-task-box" style="display: <?php echo (!$clocking_paused && !$attendance_done && !$past_7pm) ? 'block' : 'none'; ?>;">
             <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; gap:8px;">
                 <label id="wfhTaskLabel" for="wfhTaskInput" style="font-size:12.5px; font-weight:700; color:#0369a1; display:flex; align-items:center; gap:6px;">
                     <span>📝</span>
@@ -1364,8 +1370,28 @@ if ($staff_id) {
             <input type="text" id="wfhTaskInput" maxlength="<?php echo $is_wfh_day_today ? '40' : '20'; ?>" placeholder="<?php echo $is_wfh_day_today ? 'e.g. Sales calls, client support, audit...' : 'e.g. Hospital, Field work (max 20)'; ?>" autocomplete="off" oninput="updateTaskCharCount(this)">
         </div>
 
+        <?php if ($is_holiday_mode): ?>
+        <div style="background:linear-gradient(135deg,#fffbeb,#fef3c7); border:2px solid #f59e0b; color:#92400e; padding:14px 16px; border-radius:14px; margin-bottom:14px; text-align:center; font-size:13.5px; font-weight:700; line-height:1.5;">
+            🎄 <strong>Company Holiday Active: <?php echo htmlspecialchars($holiday_mode_name); ?></strong><br>
+            <span style="font-weight:600; font-size:12.5px;">Clock-in, clock-out &amp; all alarm reminders are paused. Enjoy your holiday!</span>
+        </div>
+        <?php elseif ($is_staff_on_leave): ?>
+        <div style="background:linear-gradient(135deg,#fef3c7,#ffedd5); border:2px solid #ea580c; color:#9a3412; padding:14px 16px; border-radius:14px; margin-bottom:14px; text-align:center; font-size:13.5px; font-weight:700; line-height:1.5;">
+            🏖️ <strong>Attendance Clocking Paused (<?php echo htmlspecialchars($staff_leave_reason); ?>)</strong><br>
+            <span style="font-weight:600; font-size:12.5px;">Office &amp; Work From Home clocking and alarm reminders are disabled while you are on leave. Contact HR/Admin when you resume.</span>
+        </div>
+        <?php endif; ?>
+
         <div id="clockControls">
-            <?php if ($past_7pm): ?>
+            <?php if ($is_holiday_mode): ?>
+                <button id="clockBtn" class="clock-btn" disabled data-prevent-enable="true"
+                    style="background:#d97706;box-shadow:none;">🎄 Company Holiday — Clocking Paused</button>
+                <button id="bioClockBtn" class="clock-btn" style="display:none;background:#d97706;box-shadow:none;" disabled data-prevent-enable="true">🎄 Company Holiday — Paused</button>
+            <?php elseif ($is_staff_on_leave): ?>
+                <button id="clockBtn" class="clock-btn" disabled data-prevent-enable="true"
+                    style="background:#ea580c;box-shadow:none;">🏖️ On Leave — Clocking Disabled</button>
+                <button id="bioClockBtn" class="clock-btn" style="display:none;background:#ea580c;box-shadow:none;" disabled data-prevent-enable="true">🏖️ On Leave — Disabled</button>
+            <?php elseif ($past_7pm): ?>
                 <button id="clockBtn" class="clock-btn" disabled data-prevent-enable="true"
                     style="background:#64748b;box-shadow:none;">⏰ Clock-in/out disabled after 7:00 PM</button>
                 <button id="bioClockBtn" class="clock-btn" style="display:none;background:#64748b;box-shadow:none;" disabled>⏰ Disabled after 7:00 PM</button>
@@ -2033,11 +2059,15 @@ if ($staff_id) {
     <!-- ── Collapsible Attendance Log ── -->
     <?php
         $hasFwDashTbl = function_exists('db_has_table') ? db_has_table($conn, 'field_work_comments') : false;
+        $hasDashMode  = function_exists('db_has_column') ? db_has_column($conn, 'attendance', 'work_mode') : true;
+        $hasDashTask  = function_exists('db_has_column') ? db_has_column($conn, 'attendance', 'wfh_task') : true;
+        $dashModeExpr = $hasDashMode ? "a.work_mode" : "'office' AS work_mode";
+        $dashTaskExpr = $hasDashTask ? "a.wfh_task" : "NULL AS wfh_task";
         $fwDashExpr = $hasFwDashTbl
             ? "(SELECT GROUP_CONCAT(fw.comment ORDER BY fw.created_at ASC SEPARATOR ' | ') FROM field_work_comments fw WHERE fw.staff_id = a.staff_id AND DATE(fw.created_at) = DATE(a.clock_in))"
             : "NULL";
         // Pre-count stats for the toggle header (optimized query without heavy base64 blobs)
-        $log_res = $conn->query("SELECT a.id, a.staff_id, a.clock_in, a.clock_out, a.status, a.work_mode, a.wfh_task,
+        $log_res = $conn->query("SELECT a.id, a.staff_id, a.clock_in, a.clock_out, a.status, {$dashModeExpr}, {$dashTaskExpr},
                                         {$fwDashExpr} AS field_comment,
                                         (a.photo_in IS NOT NULL AND a.photo_in != '') AS has_photo_in, 
                                         (a.photo_out IS NOT NULL AND a.photo_out != '') AS has_photo_out, 
@@ -2407,6 +2437,130 @@ if ($staff_id) {
         showTopNotification(msg, true);
     }
 
+    // ── UNIFIED ULTRA-FAST LOCATION ENGINE (Sub-second indoor Wi-Fi/Cell fix + silent GPS upgrade) ──
+    const TDSLocation = (() => {
+        let cachedCoords = null;
+        let cachedAt = 0;
+        let watchId = null;
+        let watchStopTimer = null;
+        let warmupInFlight = null;
+
+        // Hydrate instant 0ms coords from sessionStorage if < 3 mins old
+        try {
+            const saved = JSON.parse(sessionStorage.getItem('tds_fast_gps') || 'null');
+            if (saved && saved.lat && saved.lng && (Date.now() - (saved.ts || 0)) < 180000) {
+                cachedCoords = { latitude: saved.lat, longitude: saved.lng, accuracy: saved.acc || 50 };
+                cachedAt = saved.ts;
+                currentCoords = cachedCoords;
+                window._lastCoordTime = cachedAt;
+            }
+        } catch (_) {}
+
+        function acceptCoords(coords) {
+            if (!coords || !coords.latitude || !coords.longitude) return;
+            const prevAcc = cachedCoords ? (cachedCoords.accuracy || 9999) : 9999;
+            const newAcc = coords.accuracy || 9999;
+            const isStale = (Date.now() - cachedAt) > 25000;
+            // Accept immediately if first fix, stale, or more accurate than current fix
+            if (!cachedCoords || isStale || newAcc <= prevAcc + 15) {
+                cachedCoords = { latitude: coords.latitude, longitude: coords.longitude, accuracy: newAcc };
+                cachedAt = Date.now();
+                currentCoords = cachedCoords;
+                window._lastCoordTime = cachedAt;
+                try {
+                    sessionStorage.setItem('tds_fast_gps', JSON.stringify({
+                        lat: cachedCoords.latitude, lng: cachedCoords.longitude, acc: newAcc, ts: cachedAt
+                    }));
+                } catch (_) {}
+                updateGeoStatusText(cachedCoords);
+                if (typeof onFastLocationUpdate === 'function') {
+                    onFastLocationUpdate(cachedCoords);
+                }
+            }
+            // Stop high-accuracy GPS watch as soon as we have a pinpoint fix (< 45m) to save battery
+            if (watchId !== null && newAcc > 0 && newAcc <= 45) {
+                stopWatch();
+            }
+        }
+
+        function stopWatch() {
+            if (watchId !== null && navigator.geolocation) {
+                try { navigator.geolocation.clearWatch(watchId); } catch (_) {}
+                watchId = null;
+            }
+            if (watchStopTimer) { clearTimeout(watchStopTimer); watchStopTimer = null; }
+        }
+
+        function warmup() {
+            if (!navigator.geolocation) return Promise.resolve(null);
+            if (cachedCoords && (Date.now() - cachedAt) < 45000) {
+                updateGeoStatusText(cachedCoords);
+                return Promise.resolve({ coords: cachedCoords });
+            }
+            if (warmupInFlight) return warmupInFlight;
+
+            // Start silent high-accuracy background refinement (auto-stops after 10s or <45m fix)
+            if (watchId === null) {
+                try {
+                    watchId = navigator.geolocation.watchPosition(
+                        (pos) => acceptCoords(pos.coords),
+                        () => {},
+                        { enableHighAccuracy: true, maximumAge: 60000, timeout: 10000 }
+                    );
+                    watchStopTimer = setTimeout(stopWatch, 10000);
+                } catch (_) {}
+            }
+
+            // Race instant Wi-Fi/Cell fused fix (~150-300ms indoors!) so phone NEVER stalls 8s waiting on satellites
+            warmupInFlight = new Promise((resolve) => {
+                let done = false;
+                const finish = (pos) => {
+                    if (done) return;
+                    done = true;
+                    warmupInFlight = null;
+                    if (pos && pos.coords) acceptCoords(pos.coords);
+                    resolve(pos || (cachedCoords ? { coords: cachedCoords } : null));
+                };
+
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => finish(pos),
+                    () => {
+                        navigator.geolocation.getCurrentPosition(
+                            (p2) => finish(p2),
+                            () => finish(null),
+                            { enableHighAccuracy: true, timeout: 4500, maximumAge: 180000 }
+                        );
+                    },
+                    { enableHighAccuracy: false, timeout: 2200, maximumAge: 180000 }
+                );
+            });
+            return warmupInFlight;
+        }
+
+        async function getFastPosition(maxWaitMs = 2500) {
+            if (cachedCoords && (Date.now() - cachedAt) < 180000) {
+                return { coords: cachedCoords };
+            }
+            const res = await Promise.race([
+                warmup(),
+                new Promise((resolve) => setTimeout(() => resolve(cachedCoords ? { coords: cachedCoords } : null), maxWaitMs))
+            ]);
+            if (res && res.coords) return res;
+            if (cachedCoords) return { coords: cachedCoords };
+            return getPosition({ enableHighAccuracy: false, timeout: 3000, maximumAge: 180000 }).then((p) => {
+                acceptCoords(p.coords);
+                return p;
+            });
+        }
+
+        function getCached(ttlMs = 180000) {
+            return (cachedCoords && (Date.now() - cachedAt) < ttlMs) ? cachedCoords : null;
+        }
+
+        return { warmup, getFastPosition, getCached, acceptCoords, stopWatch };
+    })();
+    window.TDSLocation = TDSLocation;
+
     function getPosition(options) {
         return new Promise((resolve, reject) => {
             if (!navigator.geolocation) {
@@ -2418,51 +2572,12 @@ if ($staff_id) {
     }
 
     function warmupLocation() {
-        if (!navigator.geolocation || locationWarmupPromise) return locationWarmupPromise;
-        locationWarmupPromise = getPosition({
-            enableHighAccuracy: true,
-            timeout: 10000,
-            maximumAge: 120000
-        }).then((pos) => {
-            currentCoords = pos.coords;
-            window._lastCoordTime = Date.now();
-            updateGeoStatusText(pos.coords);
-            return pos;
-        }).catch(() => null);
+        locationWarmupPromise = TDSLocation.warmup();
         return locationWarmupPromise;
     }
 
     async function getBestPosition() {
-        // FAST PATH: If location was already warmed up on page load and is fresh (< 3 mins), return immediately (0ms)!
-        if (currentCoords && currentCoords.latitude && currentCoords.longitude) {
-            const age = Date.now() - (window._lastCoordTime || 0);
-            if (age < 180000) {
-                return { coords: currentCoords };
-            }
-        }
-
-        try {
-            const quick = await getPosition({
-                enableHighAccuracy: true,
-                timeout: 3500,
-                maximumAge: 120000
-            });
-            currentCoords = quick.coords;
-            window._lastCoordTime = Date.now();
-            updateGeoStatusText(quick.coords);
-            return quick;
-        } catch (_) {
-            // Fast indoor Wi-Fi/Cell fallback so phones indoors never stall 12+ seconds waiting on GPS satellites
-            const fresh = await getPosition({
-                enableHighAccuracy: false,
-                timeout: 4500,
-                maximumAge: 60000
-            });
-            currentCoords = fresh.coords;
-            window._lastCoordTime = Date.now();
-            updateGeoStatusText(fresh.coords);
-            return fresh;
-        }
+        return TDSLocation.getFastPosition(2400);
     }
 
     async function updateGeoStatusText(coords) {
@@ -2516,12 +2631,23 @@ if ($staff_id) {
         // Start loading AI models immediately (50ms from permanent sw.js cache on repeat visits!)
         const modelsPromise = ClockFace.loadModels();
 
+        const onLiveFaceState = (state) => {
+            if (!statusEl) return;
+            if (state === 'verified') {
+                statusEl.innerHTML = '✅ <strong style="color:#10b981;">Face verified — tap Clock In / Out now!</strong>';
+            } else if (state === 'mismatch') {
+                statusEl.innerHTML = '⚠️ <span style="color:#d97706;">Face does not match profile — center your face in good light.</span>';
+            } else {
+                statusEl.innerHTML = '✅ Face recognition ready. Look squarely at the camera.';
+            }
+        };
+
         // FAST-PATH: If this staff member's 128-float face descriptor is already cached locally,
         // become ready immediately once models load — refresh profile photo silently in background!
         if (sid && typeof ClockFace.loadCachedDescriptorForStaff === 'function' && ClockFace.loadCachedDescriptorForStaff(sid)) {
             await modelsPromise;
-            await ClockFace.startLiveDetection(video, cameraContainer);
-            statusEl.innerHTML = '✅ Face recognition ready. Look at the camera.';
+            await ClockFace.startLiveDetection(video, cameraContainer, onLiveFaceState);
+            statusEl.innerHTML = '✅ Face recognition ready. Look squarely at the camera.';
 
             // Silent background sync in case Admin updated this staff's profile photo
             fetch('/api/staff_profile.php', { credentials: 'same-origin', cache: 'no-store' })
@@ -2547,9 +2673,9 @@ if ($staff_id) {
 
         statusEl.innerHTML = '🔄 Preparing your face profile…';
         await ClockFace.loadProfilePhoto(profileData.photo, sid);
-        await ClockFace.startLiveDetection(video, cameraContainer);
+        await ClockFace.startLiveDetection(video, cameraContainer, onLiveFaceState);
 
-        statusEl.innerHTML = '✅ Face recognition ready. Look at the camera.';
+        statusEl.innerHTML = '✅ Face recognition ready. Look squarely at the camera.';
         return true;
     }
 
@@ -2665,10 +2791,10 @@ if ($staff_id) {
         }
 
         const ctx = canvas.getContext('2d');
-        canvas.width = 320;
-        canvas.height = 240;
-        ctx.drawImage(video, 0, 0, 320, 240);
-        const photoData = canvas.toDataURL('image/jpeg', 0.6);
+        canvas.width = 240;
+        canvas.height = 180;
+        ctx.drawImage(video, 0, 0, 240, 180);
+        const photoData = canvas.toDataURL('image/jpeg', 0.55);
 
         btn.innerHTML = 'Saving attendance…';
 
@@ -2933,7 +3059,8 @@ if ($staff_id) {
             if (data.status === 'success') {
                 if (status) { status.style.color = '#10b981'; status.textContent = '✅ ' + data.message; }
                 msg.value = '';
-                showTopNotification('Field work note submitted successfully!', true);
+                updateFieldWorkCharCount(msg);
+                showTopNotification('Comment submitted to report successfully!', true);
             } else {
                 if (status) { status.style.color = '#ef4444'; status.textContent = '❌ ' + (data.message || 'Failed.'); }
             }
@@ -3141,8 +3268,8 @@ if ($staff_id) {
             const stream = await navigator.mediaDevices.getUserMedia({
                 video: {
                     facingMode: 'user',
-                    width: { ideal: 640 },
-                    height: { ideal: 480 }
+                    width: { ideal: 480 },
+                    height: { ideal: 360 }
                 },
                 audio: false
             });
@@ -3422,6 +3549,8 @@ if ($staff_id) {
 <script>
 const IS_WFH_DAY_TODAY = <?php echo $is_wfh_day_today ? 'true' : 'false'; ?>;
 const WFH_TASK_REQUIRED = <?php echo $wfh_task_required ? 'true' : 'false'; ?>;
+const CAN_SHOW_CLOCK_COMMENT = <?php echo (isset($attendance_done, $past_7pm, $clocking_paused) && !$clocking_paused && !$attendance_done && !$past_7pm) ? 'true' : 'false'; ?>;
+const CLOCKING_PAUSED = <?php echo !empty($clocking_paused) ? 'true' : 'false'; ?>;
 const IS_GENERAL_WFH_TODAY = <?php echo $is_general_wfh_today ? 'true' : 'false'; ?>;
 const IS_BRANCH_WFH_ELIGIBLE = <?php echo $branch_wfh_eligible ? 'true' : 'false'; ?>;
 const STAFF_BRANCH = <?php echo json_encode($staff_branch_name); ?>;
@@ -3541,7 +3670,7 @@ function selectWorkLocationMode(mode, isUserClick = false) {
         }
         if (reassuranceCard) reassuranceCard.style.display = 'flex';
         if (taskWrap) {
-            taskWrap.style.display = 'block';
+            taskWrap.style.display = CAN_SHOW_CLOCK_COMMENT ? 'block' : 'none';
             const taskInput = document.getElementById('wfhTaskInput');
             const taskLabel = document.getElementById('wfhTaskLabel');
             if (taskInput) {
@@ -3580,9 +3709,9 @@ function selectWorkLocationMode(mode, isUserClick = false) {
         }
         if (reassuranceCard) reassuranceCard.style.display = 'none';
 
-        // Keep short 20-letter comment box available on Normal Office Days too (for early clock-out / site notes)
+        // Keep short 20-letter comment box available on Normal Office Days too (only while shift is open & before 7 PM)
         if (taskWrap) {
-            taskWrap.style.display = 'block';
+            taskWrap.style.display = CAN_SHOW_CLOCK_COMMENT ? 'block' : 'none';
             const taskInput = document.getElementById('wfhTaskInput');
             const taskLabel = document.getElementById('wfhTaskLabel');
             if (taskInput) {
@@ -3602,6 +3731,7 @@ function selectWorkLocationMode(mode, isUserClick = false) {
 
 function switchClockMode(mode) {
     currentClockMode = mode;
+    try { localStorage.setItem('tds_last_clock_mode', mode); } catch (_) {}
     const tabFace = document.getElementById('tabFaceBtn');
     const tabBio = document.getElementById('tabBioBtn');
     const tabCard = document.getElementById('tabCardBtn');
@@ -3624,7 +3754,15 @@ function switchClockMode(mode) {
         if (bioBtn) bioBtn.style.display = 'none';
         if (bioReg) bioReg.style.display = 'none';
         if (faceStatus) faceStatus.style.display = 'block';
+        if (typeof ClockFace !== 'undefined' && ClockFace.isReady && ClockFace.isReady() && video) {
+            const camBox = document.getElementById('camera-container');
+            ClockFace.startLiveDetection(video, camBox);
+        }
     } else if (mode === 'thumbprint') {
+        // Immediately stop background face AI loop so 100% of phone RAM & CPU goes to instant fingerprint!
+        if (typeof ClockFace !== 'undefined' && ClockFace.stopLiveDetection) {
+            ClockFace.stopLiveDetection();
+        }
         if (tabFace) tabFace.classList.remove('active');
         if (tabBio) tabBio.classList.add('active');
         if (tabCard) tabCard.classList.remove('active');
@@ -3636,11 +3774,12 @@ function switchClockMode(mode) {
         if (faceStatus) faceStatus.style.display = 'none';
         checkBiometrics();
         if (window.TDSBiometric) {
-            TDSBiometric.prefetchAuth();
-            TDSBiometric.prefetchRegister();
             TDSBiometric.warmupGps();
         }
     } else if (mode === 'card') {
+        if (typeof ClockFace !== 'undefined' && ClockFace.stopLiveDetection) {
+            ClockFace.stopLiveDetection();
+        }
         if (tabFace) tabFace.classList.remove('active');
         if (tabBio) tabBio.classList.remove('active');
         if (tabCard) tabCard.classList.add('active');
@@ -3656,11 +3795,9 @@ function switchClockMode(mode) {
     }
 }
 
-// Pre-warm biometrics and GPS on dashboard load
+// Pre-warm biometrics & shared GPS without duplicate network waterfalls
 if (typeof TDSBiometric !== 'undefined') {
     TDSBiometric.isSupported();
-    TDSBiometric.prefetchAuth();
-    TDSBiometric.prefetchRegister();
     TDSBiometric.warmupGps();
 }
 
@@ -3703,6 +3840,10 @@ async function checkBiometrics() {
 }
 
 async function handleBioTouch() {
+    if (CLOCKING_PAUSED) {
+        showTopNotification('Attendance clocking is currently paused (Holiday / Leave).', false);
+        return;
+    }
     if (!bioEnrolled) {
         registerCurrentDevice();
     } else {
@@ -3792,7 +3933,8 @@ async function processBiometricClock() {
         } else if (typeof clearSystemAlarmNotifications === 'function') {
             clearSystemAlarmNotifications();
         }
-        setTimeout(() => location.reload(), 900);
+        if (bioBtn) bioBtn.innerHTML = '✅ Recorded!';
+        setTimeout(() => location.reload(), 450);
     } catch (err) {
         if (window.TDSAudio) TDSAudio.playError();
         if (bioCard) bioCard.classList.remove('scanning');
@@ -3809,91 +3951,97 @@ async function processBiometricClock() {
     }
 }
 
-// ── Smart Live Location & WFH Mode Auto-Detection ──────────────
-async function checkLiveLocationStatus() {
-    if (!navigator.geolocation) return;
-    navigator.geolocation.getCurrentPosition(async (pos) => {
-        try {
-            const lat = pos.coords.latitude;
-            const lng = pos.coords.longitude;
-            const res = await fetch(`/api/check_location.php?lat=${lat}&lng=${lng}`);
-            const data = await res.json();
-            
-            const banner = document.getElementById('wfhIndicatorBanner');
-            const icon = document.getElementById('wfhBannerIcon');
-            const title = document.getElementById('wfhBannerTitle');
-            const sub = document.getElementById('wfhBannerSub');
-            const dot = document.getElementById('wfhBannerDot');
+// ── Smart Live Location & WFH Mode Auto-Detection (Powered by Unified Instant TDSLocation) ──
+let _lastBranchCheckKey = '';
+async function onFastLocationUpdate(coords) {
+    if (!coords || !coords.latitude || !coords.longitude) return;
+    const key = coords.latitude.toFixed(4) + ',' + coords.longitude.toFixed(4);
+    if (key === _lastBranchCheckKey) return;
+    _lastBranchCheckKey = key;
 
-            if (!banner || !data) return;
+    try {
+        const res = await fetch(`/api/check_location.php?lat=${coords.latitude}&lng=${coords.longitude}`, { credentials: 'same-origin' });
+        const data = await res.json();
 
-            if (data.work_mode === 'office') {
-                // Inside company branch perimeter: Physical presence always welcomed!
-                banner.className = 'wfh-status-banner ready-office';
-                if (icon) icon.textContent = '🏢';
-                if (title) title.textContent = `🏢 Inside ${data.branch || 'Office Branch'} (Ready to Clock)`;
-                const distText = data.distance ? ` (${Math.round(data.distance)}m inside radius)` : '';
-                if (sub) sub.textContent = `On-site branch perimeter verified${distText} • Physical presence active`;
-                if (dot) dot.className = 'wfh-pulse-dot green';
+        const banner = document.getElementById('wfhIndicatorBanner');
+        const icon = document.getElementById('wfhBannerIcon');
+        const title = document.getElementById('wfhBannerTitle');
+        const sub = document.getElementById('wfhBannerSub');
+        const dot = document.getElementById('wfhBannerDot');
 
-                const officeBadge = document.getElementById('modeOfficeBadge');
-                if (officeBadge) officeBadge.textContent = 'VERIFIED';
+        if (!banner || !data) return;
 
-                if (!userManuallySelectedMode) {
-                    selectWorkLocationMode('office', false);
-                    if (IS_ALREADY_IN) {
-                        updateClockButtonLabels('hybrid', true);
-                    }
-                }
-            } else if (data.work_mode === 'wfh') {
-                // Outside branch perimeter on approved WFH schedule day (e.g. Tuesday / Thursday)
-                banner.className = 'wfh-status-banner ready-wfh';
-                if (icon) icon.textContent = '🏠';
-                if (title) title.textContent = `🏠 Work From Home Active (Remote Mode)`;
-                const daysStr = (data.wfh_days && data.wfh_days.length) ? data.wfh_days.map(d => d.charAt(0).toUpperCase() + d.slice(1)).join(' & ') : ACTIVE_WFH_DAYS_STR;
-                if (sub) sub.textContent = `${daysStr} Remote Attendance Schedule • Geofencing Safe & Approved`;
-                if (dot) dot.className = 'wfh-pulse-dot blue';
+        if (data.work_mode === 'office') {
+            banner.className = 'wfh-status-banner ready-office';
+            if (icon) icon.textContent = '🏢';
+            if (title) title.textContent = `🏢 Inside ${data.branch || 'Office Branch'} (Ready to Clock)`;
+            const distText = data.distance ? ` (${Math.round(data.distance)}m inside radius)` : '';
+            if (sub) sub.textContent = `On-site branch perimeter verified${distText} • Physical presence active`;
+            if (dot) dot.className = 'wfh-pulse-dot green';
 
-                const wfhBadge = document.getElementById('modeWfhBadge');
-                if (wfhBadge) wfhBadge.textContent = 'REMOTE GPS';
+            const officeBadge = document.getElementById('modeOfficeBadge');
+            if (officeBadge) officeBadge.textContent = 'VERIFIED';
 
-                if (!userManuallySelectedMode) {
-                    selectWorkLocationMode('wfh', false);
-                }
-            } else if (data.status === 'branch_not_eligible') {
-                // Remote active today, but this staff's branch is not included
-                banner.className = 'wfh-status-banner locked-geofence';
-                if (icon) icon.textContent = '🔒';
-                if (title) title.textContent = `🔒 Work From Home Not Scheduled for Your Branch`;
-                if (sub) sub.textContent = data.message || `Your branch (${STAFF_BRANCH}) is on-site today. Please report to your branch to clock in.`;
-                if (dot) dot.className = 'wfh-pulse-dot red';
-
-                const wfhBadge = document.getElementById('modeWfhBadge');
-                if (wfhBadge) wfhBadge.textContent = 'BRANCH ON-SITE';
-
-                if (!userManuallySelectedMode) {
-                    selectWorkLocationMode('office', false);
-                }
-            } else {
-                // Outside branch perimeter on a non-WFH day: Clocking locked!
-                banner.className = 'wfh-status-banner locked-geofence';
-                if (icon) icon.textContent = '🛑';
-                if (title) title.textContent = `🛑 Outside Office Geofence (Clocking Locked)`;
-                const distKm = data.distance ? (data.distance > 1000 ? (data.distance / 1000).toFixed(1) + 'km' : Math.round(data.distance) + 'm') : 'Away';
-                if (sub) sub.textContent = `You are ${distKm} away from ${data.branch || 'your branch'}. You must report to an office branch to clock in today.`;
-                if (dot) dot.className = 'wfh-pulse-dot red';
-
-                const wfhBadge = document.getElementById('modeWfhBadge');
-                if (wfhBadge) {
-                    wfhBadge.textContent = (IS_GENERAL_WFH_TODAY && !IS_BRANCH_WFH_ELIGIBLE) ? 'BRANCH ON-SITE' : 'OFFICE DAY';
-                }
-
-                if (!userManuallySelectedMode) {
-                    selectWorkLocationMode('office', false);
+            if (!userManuallySelectedMode) {
+                selectWorkLocationMode('office', false);
+                if (IS_ALREADY_IN) {
+                    updateClockButtonLabels('hybrid', true);
                 }
             }
-        } catch (_) {}
-    }, () => {}, { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 });
+        } else if (data.work_mode === 'wfh') {
+            banner.className = 'wfh-status-banner ready-wfh';
+            if (icon) icon.textContent = '🏠';
+            if (title) title.textContent = `🏠 Work From Home Active (Remote Mode)`;
+            const daysStr = (data.wfh_days && data.wfh_days.length) ? data.wfh_days.map(d => d.charAt(0).toUpperCase() + d.slice(1)).join(' & ') : ACTIVE_WFH_DAYS_STR;
+            if (sub) sub.textContent = `${daysStr} Remote Attendance Schedule • Geofencing Safe & Approved`;
+            if (dot) dot.className = 'wfh-pulse-dot blue';
+
+            const wfhBadge = document.getElementById('modeWfhBadge');
+            if (wfhBadge) wfhBadge.textContent = 'REMOTE GPS';
+
+            if (!userManuallySelectedMode) {
+                selectWorkLocationMode('wfh', false);
+            }
+        } else if (data.status === 'branch_not_eligible') {
+            banner.className = 'wfh-status-banner locked-geofence';
+            if (icon) icon.textContent = '🔒';
+            if (title) title.textContent = `🔒 Work From Home Not Scheduled for Your Branch`;
+            if (sub) sub.textContent = data.message || `Your branch (${STAFF_BRANCH}) is on-site today. Please report to your branch to clock in.`;
+            if (dot) dot.className = 'wfh-pulse-dot red';
+
+            const wfhBadge = document.getElementById('modeWfhBadge');
+            if (wfhBadge) wfhBadge.textContent = 'BRANCH ON-SITE';
+
+            if (!userManuallySelectedMode) {
+                selectWorkLocationMode('office', false);
+            }
+        } else {
+            banner.className = 'wfh-status-banner locked-geofence';
+            if (icon) icon.textContent = '🛑';
+            if (title) title.textContent = `🛑 Outside Office Geofence (Clocking Locked)`;
+            const distKm = data.distance ? (data.distance > 1000 ? (data.distance / 1000).toFixed(1) + 'km' : Math.round(data.distance) + 'm') : 'Away';
+            if (sub) sub.textContent = `You are ${distKm} away from ${data.branch || 'your branch'}. You must report to an office branch to clock in today.`;
+            if (dot) dot.className = 'wfh-pulse-dot red';
+
+            const wfhBadge = document.getElementById('modeWfhBadge');
+            if (wfhBadge) {
+                wfhBadge.textContent = (IS_GENERAL_WFH_TODAY && !IS_BRANCH_WFH_ELIGIBLE) ? 'BRANCH ON-SITE' : 'OFFICE DAY';
+            }
+
+            if (!userManuallySelectedMode) {
+                selectWorkLocationMode('office', false);
+            }
+        }
+    } catch (_) {}
+}
+
+async function checkLiveLocationStatus() {
+    if (!navigator.geolocation || typeof TDSLocation === 'undefined') return;
+    const cached = TDSLocation.getCached(180000);
+    if (cached) {
+        onFastLocationUpdate(cached);
+    }
+    TDSLocation.warmup();
 }
 
 // Kick off automatic location detection on load and tab focus
@@ -4120,7 +4268,7 @@ const USER_ATTENDANCE_STATE = {
 };
 
 const ALARM_SCHEDULE = {
-    enabled: <?php echo $rem_enabled ? 'true' : 'false'; ?>,
+    enabled: <?php echo ($rem_enabled && !$clocking_paused) ? 'true' : 'false'; ?>,
     weekdaysOnly: <?php echo $rem_weekdays ? 'true' : 'false'; ?>,
     promptOnboard: <?php echo $rem_onboard ? 'true' : 'false'; ?>,
     clockInTimes: <?php echo json_encode(!empty($rem_in_times) ? $rem_in_times : ['08:00', '08:15', '08:30']); ?>,
@@ -5034,6 +5182,14 @@ document.addEventListener('DOMContentLoaded', function() {
     initNativeAndroidAlarmBar();
     initAndroidUpgradeBanner();
     setTimeout(maybeShowAlarmOnboardingPopup, 1200);
+
+    // Restore staff member's preferred clocking method (e.g. Thumbprint) immediately for faster low-RAM performance
+    try {
+        const lastMode = localStorage.getItem('tds_last_clock_mode');
+        if (lastMode === 'thumbprint' && document.getElementById('tabBioBtn')) {
+            switchClockMode('thumbprint');
+        }
+    } catch (_) {}
 
     // If user tapped a background push alarm notification to open the app, focus clocking card immediately
     const urlParams = new URLSearchParams(window.location.search);

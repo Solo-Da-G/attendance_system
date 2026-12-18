@@ -236,8 +236,15 @@ function getAttendanceLogRecords($conn, $month = '', $from = '', $to = '', $bran
                 $wModeLabel = 'Branch Office';
             }
 
-            $wfhTaskRaw   = trim((string)($row['wfh_task'] ?? ''));
-            $fieldNoteRaw = trim((string)($row['field_comment'] ?? ''));
+            $cleanCsvNote = function (string $txt): string {
+                $txt = trim(preg_replace('/[\r\n]+/', ' ', $txt));
+                if ($txt !== '' && in_array($txt[0], ['=', '+', '-', '@'], true)) {
+                    $txt = "'" . $txt;
+                }
+                return $txt;
+            };
+            $wfhTaskRaw   = $cleanCsvNote((string)($row['wfh_task'] ?? ''));
+            $fieldNoteRaw = $cleanCsvNote((string)($row['field_comment'] ?? ''));
             $wfhTask      = $wfhTaskRaw !== '' ? $wfhTaskRaw : '—';
             $commentParts = [];
             if ($fieldNoteRaw !== '') $commentParts[] = $fieldNoteRaw;

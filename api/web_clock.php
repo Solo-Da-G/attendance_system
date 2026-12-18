@@ -63,6 +63,20 @@ function audit_clock_event($conn, $staff_id, $full_name, $event_type, $detail) {
 $staff_id     = $_SESSION['staff_id'] ?? null;
 $face_verified = ($_POST['face_verified'] ?? '0') === '1';
 $photo        = trim((string)($_POST['photo'] ?? ''));
+
+// Enforce Company Holiday Mode (blocks all clocking)
+if (is_company_holiday_active($conn)) {
+    $holName = get_company_holiday_name($conn);
+    json_response(["status" => "error", "message" => "🎄 Company Holiday Mode is active ({$holName}). Clock-in and clock-out are paused."], 403);
+}
+
+// Enforce Staff On-Leave / Clocking Disabled (blocks Office & WFH clocking)
+if ($staff_id) {
+    $leaveStatus = get_staff_leave_status($conn, (string)$staff_id);
+    if (!empty($leaveStatus['disabled'])) {
+        json_response(["status" => "error", "message" => "🏖️ Your attendance clocking is currently disabled ({$leaveStatus['reason']}). Please contact HR/Admin when you resume."], 403);
+    }
+}
 $gps_accuracy = isset($_POST['gps_accuracy']) ? (float)$_POST['gps_accuracy'] : null;
 
 if (!$staff_id) {

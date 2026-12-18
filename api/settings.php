@@ -12,6 +12,38 @@ if (!isset($_SESSION['role']) || !in_array($_SESSION['role'], ['admin', 'super_a
     die("<h2 style='color:red;text-align:center;margin-top:100px;font-family:sans-serif;'>Access Denied.</h2>");
 }
 
+// Instant AJAX handler for Company Holiday Mode Toggle (Pause Clocking & Alarms)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['ajax_action'] ?? '') === 'save_holiday_mode') {
+    header('Content-Type: application/json; charset=utf-8');
+    $holidayOn   = !empty($_POST['company_holiday_mode']) ? '1' : '0';
+    $holidayName = trim((string)($_POST['company_holiday_name'] ?? ''));
+    if ($holidayName === '') $holidayName = 'Company Public Holiday';
+    $holidayName = mb_substr($holidayName, 0, 120, 'UTF-8');
+
+    set_system_setting($conn, 'company_holiday_mode', $holidayOn);
+    set_system_setting($conn, 'company_holiday_name', $holidayName);
+
+    try {
+        $adminUser = $_SESSION['admin'] ?? 'Admin';
+        $ip        = $_SERVER['REMOTE_ADDR'] ?? '';
+        $detail    = $holidayOn === '1'
+            ? "Admin ({$adminUser}) ENABLED Company Holiday Mode ({$holidayName}) — clocking & alarms paused."
+            : "Admin ({$adminUser}) DISABLED Company Holiday Mode — normal working attendance & alarms resumed.";
+        $aud = $conn->prepare("INSERT INTO `audit_log` (staff_id, full_name, event_type, event_detail, ip_address) VALUES ('admin', ?, 'company_holiday_toggle', ?, ?)");
+        if ($aud) { $aud->bind_param("sss", $adminUser, $detail, $ip); $aud->execute(); $aud->close(); }
+    } catch (Throwable $t) {}
+
+    echo json_encode([
+        'status'  => 'success',
+        'enabled' => ($holidayOn === '1'),
+        'name'    => $holidayName,
+        'message' => ($holidayOn === '1')
+            ? "🎄 Company Holiday Mode is now ON ({$holidayName}). All staff clocking & alarm reminders are paused!"
+            : "✅ Normal Working Mode resumed! Staff can clock in/out and scheduled alarms are active again.",
+    ]);
+    exit;
+}
+
 // Ensure auto-backup columns exist
 if (!db_has_column($conn, 'admin', 'auto_backup_freq')) {
     $conn->query("ALTER TABLE `admin` ADD COLUMN `auto_backup_freq` VARCHAR(20) DEFAULT 'never'");
@@ -181,6 +213,8 @@ $rem_email_fb_cfg      = get_system_setting($conn, 'reminder_email_fallback', '0
 $rem_onboard_cfg       = get_system_setting($conn, 'reminder_prompt_onboard', '1') === '1';
 $rem_clock_in_cfg      = get_system_setting($conn, 'reminder_clock_in_times', '08:00,08:15,08:30');
 $rem_clock_out_cfg     = get_system_setting($conn, 'reminder_clock_out_times', '17:05,17:15,17:30');
+$holiday_mode_cfg      = is_company_holiday_active($conn);
+$holiday_name_cfg      = get_company_holiday_name($conn);
 $cron_secret_val       = defined('API_SECRET') ? API_SECRET : 'tds_cron_secret_2026';
 $cron_trigger_url      = $hrmis_base_url . '/api/cron_attendance_reminders.php?key=' . urlencode($cron_secret_val);
 ?>
@@ -679,6 +713,36 @@ $cron_trigger_url      = $hrmis_base_url . '/api/cron_attendance_reminders.php?k
     </div>
 
     <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- 🎄 SECTION 4B: COMPANY HOLIDAY MODE (PAUSE CLOCKING & ALARMS)     -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div id="holidayModeSection" class="settings-box" style="max-width:800px; margin: 30px auto; background:var(--surface); padding:28px 30px; border-radius:var(--radius-lg); box-shadow:var(--shadow); border:2px solid <?php echo $holiday_mode_cfg ? '#f59e0b' : '#e2e8f0'; ?>;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+            <h3 style="margin:0; font-size:20px; font-weight:800; color:var(--text); display:flex; align-items:center; gap:8px;">
+                <span>🎄</span> Company Holiday Mode (Attendance &amp; Alarm Master Switch)
+            </h3>
+            <span id="holidayStatusBadge" style="font-size:12px; font-weight:800; padding:5px 12px; border-radius:99px; background:<?php echo $holiday_mode_cfg ? '#fef3c7' : '#dcfce7'; ?>; color:<?php echo $holiday_mode_cfg ? '#92400e' : '#166534'; ?>; border:1px solid <?php echo $holiday_mode_cfg ? '#fcd34d' : '#86efac'; ?>;">
+                <?php echo $holiday_mode_cfg ? '🎄 HOLIDAY ACTIVE (PAUSED)' : '✅ NORMAL WORKING DAY'; ?>
+            </span>
+        </div>
+        <p style="font-size:13.5px; color:#475569; margin:0 0 16px; line-height:1.5;">
+            Turn this <strong>ON</strong> during public holidays (e.g. <strong>Christmas, New Year, Easter, Eid</strong>). While Holiday Mode is ON, <strong>nobody can clock in or out</strong> (Office, WFH, Face, Fingerprint, or Card) and <strong>all phone alarm notifications are completely paused</strong>.
+        </p>
+
+        <div id="holidayModeToast" style="display:none; padding:10px 14px; border-radius:10px; font-size:13px; font-weight:700; margin-bottom:14px;"></div>
+
+        <div style="display:flex; flex-wrap:wrap; gap:14px; align-items:center; background:<?php echo $holiday_mode_cfg ? 'rgba(245,158,11,0.09)' : '#f8fafc'; ?>; border:1.5px solid <?php echo $holiday_mode_cfg ? '#fbbf24' : '#e2e8f0'; ?>; border-radius:14px; padding:16px;" id="holidayCardBox">
+            <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-size:14px; font-weight:800; color:#0f172a; min-width:210px;">
+                <input type="checkbox" id="companyHolidayToggle" <?php echo $holiday_mode_cfg ? 'checked' : ''; ?> onchange="saveCompanyHolidayMode()" style="width:22px; height:22px; accent-color:#d97706; cursor:pointer;">
+                <span id="holidayToggleText"><?php echo $holiday_mode_cfg ? 'Holiday Mode: ON (Clocking Paused)' : 'Holiday Mode: OFF (Working Day)'; ?></span>
+            </label>
+            <div style="flex:1; min-width:220px;">
+                <input type="text" id="companyHolidayName" value="<?php echo htmlspecialchars($holiday_name_cfg); ?>" maxlength="100" placeholder="e.g. Christmas & New Year Holiday" style="width:100%; box-sizing:border-box; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; font-size:13px; font-weight:600;">
+            </div>
+            <button type="button" onclick="saveCompanyHolidayMode()" class="backup-btn" style="background:linear-gradient(135deg,#d97706,#b45309); border:none; cursor:pointer; white-space:nowrap;">💾 Save Holiday Status</button>
+        </div>
+    </div>
+
+    <!-- ══════════════════════════════════════════════════════════════════ -->
     <!-- 🚨 SECTION 5: BACKGROUND ATTENDANCE ALARM NOTIFICATIONS           -->
     <!-- ══════════════════════════════════════════════════════════════════ -->
     <div id="alarmSettingsSection" class="settings-box" style="max-width:800px; margin: 30px auto; background:var(--surface); padding:30px; border-radius:var(--radius-lg); box-shadow:var(--shadow);">
@@ -1018,6 +1082,42 @@ async function hrmisPost(payload) {
         body: JSON.stringify(payload)
     });
     return res.json();
+}
+
+async function saveCompanyHolidayMode() {
+    const toggle = document.getElementById('companyHolidayToggle');
+    const nameEl = document.getElementById('companyHolidayName');
+    const isOn   = toggle && toggle.checked ? '1' : '0';
+    const name   = nameEl ? nameEl.value.trim() : 'Company Public Holiday';
+
+    try {
+        const fd = new FormData();
+        fd.append('ajax_action', 'save_holiday_mode');
+        fd.append('company_holiday_mode', isOn);
+        fd.append('company_holiday_name', name);
+        const res = await fetch('settings.php', { method: 'POST', body: fd, credentials: 'include' });
+        const data = await res.json();
+        showHubNotice('holidayModeToast', data.message || 'Holiday status updated.', data.status === 'success');
+        if (data.status === 'success') {
+            const badge = document.getElementById('holidayStatusBadge');
+            const label = document.getElementById('holidayToggleText');
+            const box   = document.getElementById('holidayCardBox');
+            const sec   = document.getElementById('holidayModeSection');
+            if (data.enabled) {
+                if (badge) { badge.textContent = '🎄 HOLIDAY ACTIVE (PAUSED)'; badge.style.background = '#fef3c7'; badge.style.color = '#92400e'; badge.style.borderColor = '#fcd34d'; }
+                if (label) label.textContent = 'Holiday Mode: ON (Clocking Paused)';
+                if (box)   { box.style.background = 'rgba(245,158,11,0.09)'; box.style.borderColor = '#fbbf24'; }
+                if (sec)   sec.style.borderColor = '#f59e0b';
+            } else {
+                if (badge) { badge.textContent = '✅ NORMAL WORKING DAY'; badge.style.background = '#dcfce7'; badge.style.color = '#166534'; badge.style.borderColor = '#86efac'; }
+                if (label) label.textContent = 'Holiday Mode: OFF (Working Day)';
+                if (box)   { box.style.background = '#f8fafc'; box.style.borderColor = '#e2e8f0'; }
+                if (sec)   sec.style.borderColor = '#e2e8f0';
+            }
+        }
+    } catch (e) {
+        showHubNotice('holidayModeToast', '❌ Failed to save Holiday Mode.', false);
+    }
 }
 
 async function saveHrmisSettings() {

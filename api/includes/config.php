@@ -214,82 +214,83 @@ if (!function_exists('db_has_table')) {
     }
 }
 
-// Auto-heal schema for password change requirements, cards, and WFH (TiDB & MySQL safe)
+// Auto-heal schema ONCE per container/day (never waste 7+ TiDB roundtrips on hot clocking/GPS endpoints!)
 if (isset($conn) && $conn instanceof mysqli && !$conn->connect_error) {
-    try {
-        if (db_has_table($conn, 'staff') && !db_has_column($conn, 'staff', 'must_change_password')) {
-            $conn->query("ALTER TABLE `staff` ADD COLUMN `must_change_password` TINYINT(1) NOT NULL DEFAULT 0");
-        }
-        if (db_has_table($conn, 'admin') && !db_has_column($conn, 'admin', 'must_change_password')) {
-            $conn->query("ALTER TABLE `admin` ADD COLUMN `must_change_password` TINYINT(1) NOT NULL DEFAULT 0");
-        }
-        if (db_has_table($conn, 'staff') && !db_has_column($conn, 'staff', 'card_uid')) {
-            // TiDB safe: add column first, then optional unique index
-            $conn->query("ALTER TABLE `staff` ADD COLUMN `card_uid` VARCHAR(100) NULL AFTER `fingerprint_id`");
-            try {
-                $conn->query("ALTER TABLE `staff` ADD UNIQUE INDEX `uq_card_uid` (`card_uid`)");
-            } catch (Throwable $t) {}
-        }
+    $__script = basename($_SERVER['PHP_SELF'] ?? '');
+    $__hotFastEndpoints = ['biometric_clock.php', 'web_clock.php', 'card_clock.php', 'check_location.php', 'biometric_options.php', 'biometric_status.php', 'staff_profile.php', 'mobile_alarm_api.php', 'push_subscribe.php'];
+    $__schemaFlag = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'tds_schema_ok_v3.flag';
+    $__alreadyChecked = is_file($__schemaFlag) && (time() - (int)@filemtime($__schemaFlag)) < 86400;
 
-        // ── Auto-heal WFH system settings table ──
-        if (!db_has_table($conn, 'system_settings')) {
-            $conn->query("CREATE TABLE IF NOT EXISTS `system_settings` (
-                `setting_key` VARCHAR(50) NOT NULL PRIMARY KEY,
-                `setting_value` TEXT NULL,
-                `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-            
-            // Seed defaults: Tuesdays & Thursdays enabled
-            $conn->query("INSERT IGNORE INTO `system_settings` (`setting_key`, `setting_value`) VALUES 
-                ('wfh_days', 'Tuesday,Thursday'),
-                ('wfh_task_required', '0')");
+    if (!$__alreadyChecked && !in_array($__script, $__hotFastEndpoints, true)) {
+        try {
+            if (db_has_table($conn, 'staff')) {
+                if (!db_has_column($conn, 'staff', 'must_change_password')) {
+                    $conn->query("ALTER TABLE `staff` ADD COLUMN `must_change_password` TINYINT(1) NOT NULL DEFAULT 0");
+                }
+                if (!db_has_column($conn, 'staff', 'card_uid')) {
+                    $conn->query("ALTER TABLE `staff` ADD COLUMN `card_uid` VARCHAR(100) NULL AFTER `fingerprint_id`");
+                    try { $conn->query("ALTER TABLE `staff` ADD UNIQUE INDEX `uq_card_uid` (`card_uid`)"); } catch (Throwable $t) {}
+                }
+                if (!db_has_column($conn, 'staff', 'clocking_disabled')) {
+                    $conn->query("ALTER TABLE `staff` ADD COLUMN `clocking_disabled` TINYINT(1) NOT NULL DEFAULT 0");
+                }
+                if (!db_has_column($conn, 'staff', 'leave_reason')) {
+                    $conn->query("ALTER TABLE `staff` ADD COLUMN `leave_reason` VARCHAR(120) NULL");
+                }
+            }
+            if (db_has_table($conn, 'admin') && !db_has_column($conn, 'admin', 'must_change_password')) {
+                $conn->query("ALTER TABLE `admin` ADD COLUMN `must_change_password` TINYINT(1) NOT NULL DEFAULT 0");
+            }
+            if (!db_has_table($conn, 'system_settings')) {
+                $conn->query("CREATE TABLE IF NOT EXISTS `system_settings` (
+                    `setting_key` VARCHAR(50) NOT NULL PRIMARY KEY,
+                    `setting_value` TEXT NULL,
+                    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+                $conn->query("INSERT IGNORE INTO `system_settings` (`setting_key`, `setting_value`) VALUES 
+                    ('wfh_days', 'Tuesday,Thursday'),
+                    ('wfh_task_required', '0')");
+            }
+            if (db_has_table($conn, 'attendance')) {
+                if (!db_has_column($conn, 'attendance', 'work_mode')) {
+                    $conn->query("ALTER TABLE `attendance` ADD COLUMN `work_mode` VARCHAR(20) NOT NULL DEFAULT 'office' AFTER `status`");
+                }
+                if (!db_has_column($conn, 'attendance', 'wfh_task')) {
+                    $conn->query("ALTER TABLE `attendance` ADD COLUMN `wfh_task` TEXT NULL AFTER `work_mode`");
+                }
+                if (!db_has_column($conn, 'attendance', 'wfh_address_in')) {
+                    $conn->query("ALTER TABLE `attendance` ADD COLUMN `wfh_address_in` VARCHAR(255) NULL AFTER `lng_in`");
+                }
+                if (!db_has_column($conn, 'attendance', 'wfh_address_out')) {
+                    $conn->query("ALTER TABLE `attendance` ADD COLUMN `wfh_address_out` VARCHAR(255) NULL AFTER `lng_out`");
+                }
+            }
+            @file_put_contents($__schemaFlag, (string)time());
+        } catch (Throwable $t) {
+            // Suppress schema auto-heal errors so they never interrupt normal page loading
         }
-
-        // ── Auto-heal attendance table for Work From Home tracking ──
-        if (db_has_table($conn, 'attendance')) {
-            if (!db_has_column($conn, 'attendance', 'work_mode')) {
-                $conn->query("ALTER TABLE `attendance` ADD COLUMN `work_mode` VARCHAR(20) NOT NULL DEFAULT 'office' AFTER `status`");
-            }
-            if (!db_has_column($conn, 'attendance', 'wfh_task')) {
-                $conn->query("ALTER TABLE `attendance` ADD COLUMN `wfh_task` TEXT NULL AFTER `work_mode`");
-            }
-            if (!db_has_column($conn, 'attendance', 'wfh_address_in')) {
-                $conn->query("ALTER TABLE `attendance` ADD COLUMN `wfh_address_in` VARCHAR(255) NULL AFTER `lng_in`");
-            }
-            if (!db_has_column($conn, 'attendance', 'wfh_address_out')) {
-                $conn->query("ALTER TABLE `attendance` ADD COLUMN `wfh_address_out` VARCHAR(255) NULL AFTER `lng_out`");
-            }
-        }
-    } catch (Throwable $t) {
-        // Suppress schema auto-heal errors so they never interrupt normal page loading
     }
 }
 
-// ── WFH & System Settings Helper Functions ──
+// ── WFH, Holiday, Leave & System Settings Helper Functions (Single-Query Bulk Cache!) ──
 if (!function_exists('get_system_setting')) {
     function get_system_setting(mysqli $conn, string $key, string $default = ''): string {
-        if (!isset($GLOBALS['__system_setting_cache'])) {
+        if (!isset($GLOBALS['__system_setting_loaded'])) {
             $GLOBALS['__system_setting_cache'] = [];
-        }
-        if (isset($GLOBALS['__system_setting_cache'][$key])) {
-            return $GLOBALS['__system_setting_cache'][$key];
-        }
-        try {
-            $stmt = $conn->prepare("SELECT setting_value FROM `system_settings` WHERE setting_key = ? LIMIT 1");
-            if ($stmt) {
-                $stmt->bind_param("s", $key);
-                $stmt->execute();
-                $res = $stmt->get_result();
-                if ($res && $row = $res->fetch_assoc()) {
-                    $stmt->close();
-                    $val = (string)($row['setting_value'] ?? '');
-                    $GLOBALS['__system_setting_cache'][$key] = $val;
-                    return $val;
+            $GLOBALS['__system_setting_loaded'] = true;
+            try {
+                // Fetch ALL settings in 1 fast query instead of 6+ sequential cloud DB roundtrips!
+                $res = $conn->query("SELECT setting_key, setting_value FROM `system_settings`");
+                if ($res) {
+                    while ($row = $res->fetch_assoc()) {
+                        $GLOBALS['__system_setting_cache'][$row['setting_key']] = (string)($row['setting_value'] ?? '');
+                    }
                 }
-                $stmt->close();
-            }
-        } catch (Throwable $e) {}
-        return $default;
+            } catch (Throwable $e) {}
+        }
+        return array_key_exists($key, $GLOBALS['__system_setting_cache'])
+            ? $GLOBALS['__system_setting_cache'][$key]
+            : $default;
     }
 }
 
@@ -311,6 +312,56 @@ if (!function_exists('set_system_setting')) {
             }
         } catch (Throwable $e) {}
         return false;
+    }
+}
+
+if (!function_exists('is_company_holiday_active')) {
+    function is_company_holiday_active(mysqli $conn): bool {
+        return get_system_setting($conn, 'company_holiday_mode', '0') === '1';
+    }
+}
+
+if (!function_exists('get_company_holiday_name')) {
+    function get_company_holiday_name(mysqli $conn): string {
+        $name = trim(get_system_setting($conn, 'company_holiday_name', 'Company Public Holiday'));
+        return $name !== '' ? $name : 'Company Public Holiday';
+    }
+}
+
+if (!function_exists('ensure_staff_leave_columns')) {
+    function ensure_staff_leave_columns(mysqli $conn): void {
+        try {
+            if (!db_has_column($conn, 'staff', 'clocking_disabled')) {
+                $conn->query("ALTER TABLE `staff` ADD COLUMN `clocking_disabled` TINYINT(1) NOT NULL DEFAULT 0");
+            }
+            if (!db_has_column($conn, 'staff', 'leave_reason')) {
+                $conn->query("ALTER TABLE `staff` ADD COLUMN `leave_reason` VARCHAR(120) NULL");
+            }
+        } catch (Throwable $t) {}
+    }
+}
+
+if (!function_exists('get_staff_leave_status')) {
+    function get_staff_leave_status(mysqli $conn, string $staff_id): array {
+        if ($staff_id === '') return ['disabled' => false, 'reason' => ''];
+        try {
+            $st = $conn->prepare("SELECT clocking_disabled, leave_reason FROM `staff` WHERE staff_id = ? LIMIT 1");
+            if ($st) {
+                $st->bind_param("s", $staff_id);
+                $st->execute();
+                $r = $st->get_result()->fetch_assoc();
+                $st->close();
+                if ($r) {
+                    return [
+                        'disabled' => !empty($r['clocking_disabled']),
+                        'reason'   => trim((string)($r['leave_reason'] ?? '')) ?: 'On Leave',
+                    ];
+                }
+            }
+        } catch (Throwable $t) {
+            // Column may not exist yet before first admin visit; gracefully treat as active
+        }
+        return ['disabled' => false, 'reason' => ''];
     }
 }
 

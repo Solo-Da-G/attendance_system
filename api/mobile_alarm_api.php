@@ -183,6 +183,14 @@ if ($action === 'status') {
         }
     }
 
+    $sched       = tds_mobile_get_schedule($conn);
+    $holidayMode = is_company_holiday_active($conn);
+    $leaveStatus = get_staff_leave_status($conn, $staffId);
+    if ($holidayMode || !empty($leaveStatus['disabled'])) {
+        // Native Android APK v2.1 reads schedule.enabled and stays 100% silent on holidays & leave!
+        $sched['enabled'] = false;
+    }
+
     echo json_encode([
         'status'        => 'success',
         'staff_id'      => $staffId,
@@ -190,7 +198,9 @@ if ($action === 'status') {
         'clocked_in'    => $clockedIn,
         'clocked_out'   => $clockedOut,
         'clock_in_time' => $clockInStr,
-        'schedule'      => tds_mobile_get_schedule($conn),
+        'holiday_mode'  => $holidayMode,
+        'on_leave'      => !empty($leaveStatus['disabled']),
+        'schedule'      => $sched,
     ]);
     exit;
 }

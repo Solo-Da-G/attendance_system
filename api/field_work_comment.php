@@ -93,12 +93,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $full_name = $sRow['full_name'] ?? 'Unknown';
         $branch    = $sRow['branch'] ?? '';
+        $nowLocal  = date('Y-m-d H:i:s');
 
-        $ins = $conn->prepare("INSERT INTO field_work_comments (staff_id, full_name, branch, comment) VALUES (?,?,?,?)");
+        $ins = $conn->prepare("INSERT INTO field_work_comments (staff_id, full_name, branch, comment, created_at) VALUES (?,?,?,?,?)");
         if (!$ins) {
             json_out(['status' => 'error', 'message' => 'Database error.'], 500);
         }
-        $ins->bind_param("ssss", $staff_id, $full_name, $branch, $comment);
+        $ins->bind_param("sssss", $staff_id, $full_name, $branch, $comment, $nowLocal);
         if ($ins->execute()) {
             // Write to audit log
             audit_event($conn, $staff_id, $full_name, 'field_work_comment', "Field work note: " . mb_substr($comment, 0, 200));
@@ -129,7 +130,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$is_admin) {
             json_out(['status' => 'error', 'message' => 'Admin access required.'], 403);
         }
-        $conn->query("UPDATE field_work_comments SET is_read = 1 WHERE DATE(created_at) = CURDATE()");
+        $todayLocal = date('Y-m-d');
+        $updAll = $conn->prepare("UPDATE field_work_comments SET is_read = 1 WHERE DATE(created_at) = ?");
+        if ($updAll) {
+            $updAll->bind_param("s", $todayLocal);
+            $updAll->execute();
+            $updAll->close();
+        }
         json_out(['status' => 'success']);
     }
 
@@ -152,13 +159,21 @@ if ($action === 'fetch') {
     if (!$is_admin) json_out(['status' => 'error', 'message' => 'Admin access required.'], 403);
 
     $filter = $_GET['filter'] ?? 'today'; // 'today' or 'all'
-    $where  = $filter === 'all' ? '' : "WHERE DATE(created_at) = CURDATE()";
-
-    $res = $conn->query("SELECT * FROM field_work_comments $where ORDER BY created_at DESC LIMIT 100");
     $rows = [];
-    if ($res) {
-        while ($r = $res->fetch_assoc()) {
-            $rows[] = $r;
+    if ($filter === 'all') {
+        $res = $conn->query("SELECT * FROM field_work_comments ORDER BY created_at DESC LIMIT 100");
+        if ($res) {
+            while ($r = $res->fetch_assoc()) $rows[] = $r;
+        }
+    } else {
+        $todayLocal = date('Y-m-d');
+        $st = $conn->prepare("SELECT * FROM field_work_comments WHERE DATE(created_at) = ? ORDER BY created_at DESC LIMIT 100");
+        if ($st) {
+            $st->bind_param("s", $todayLocal);
+            $st->execute();
+            $res = $st->get_result();
+            while ($r = $res->fetch_assoc()) $rows[] = $r;
+            $st->close();
         }
     }
     json_out(['status' => 'success', 'comments' => $rows]);
